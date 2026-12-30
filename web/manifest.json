@@ -1,0 +1,35 @@
+{
+    "name": "Open Stitch Studio",
+    "short_name": "OpenStitch",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#0F1419",
+    "theme_color": "#14B8A6",
+    "description": "Offline pure-Dart embroidery digitizing studio targeting Web PWA and Desktop. Converts images into stitches and exports Brother .PES (#PES0001) files.",
+    "orientation": "any",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}
