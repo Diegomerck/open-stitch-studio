@@ -721,6 +721,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
   VectorDocument dco_decode_box_autoadd_vector_document(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_vector_document(raw);
@@ -860,6 +866,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
+  }
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_u_8(raw);
   }
 
   @protected
@@ -1018,8 +1030,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   StudioObject dco_decode_studio_object(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 15)
+      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
     return StudioObject(
       id: dco_decode_String(arr[0]),
       brotherIndex: dco_decode_u_8(arr[1]),
@@ -1033,6 +1045,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       polygons: dco_decode_list_polygon_2_d(arr[9]),
       satinRails: dco_decode_opt_box_autoadd_satin_rails(arr[10]),
       params: dco_decode_stitch_params(arr[11]),
+      hasFill: dco_decode_bool(arr[12]),
+      strokeColorIndex: dco_decode_opt_box_autoadd_u_8(arr[13]),
+      strokeWidthMm: dco_decode_f_64(arr[14]),
     );
   }
 
@@ -1269,6 +1284,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_u_8(deserializer));
+  }
+
+  @protected
   VectorDocument sse_decode_box_autoadd_vector_document(
     SseDeserializer deserializer,
   ) {
@@ -1497,6 +1518,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_u_8(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   Point2D sse_decode_point_2_d(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_x = sse_decode_f_64(deserializer);
@@ -1705,6 +1737,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_polygons = sse_decode_list_polygon_2_d(deserializer);
     var var_satinRails = sse_decode_opt_box_autoadd_satin_rails(deserializer);
     var var_params = sse_decode_stitch_params(deserializer);
+    var var_hasFill = sse_decode_bool(deserializer);
+    var var_strokeColorIndex = sse_decode_opt_box_autoadd_u_8(deserializer);
+    var var_strokeWidthMm = sse_decode_f_64(deserializer);
     return StudioObject(
       id: var_id,
       brotherIndex: var_brotherIndex,
@@ -1718,6 +1753,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       polygons: var_polygons,
       satinRails: var_satinRails,
       params: var_params,
+      hasFill: var_hasFill,
+      strokeColorIndex: var_strokeColorIndex,
+      strokeWidthMm: var_strokeWidthMm,
     );
   }
 
@@ -1979,6 +2017,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_8(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_vector_document(
     VectorDocument self,
     SseSerializer serializer,
@@ -2188,6 +2232,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_u_8(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_point_2_d(Point2D self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_f_64(self.x, serializer);
@@ -2333,6 +2387,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_polygon_2_d(self.polygons, serializer);
     sse_encode_opt_box_autoadd_satin_rails(self.satinRails, serializer);
     sse_encode_stitch_params(self.params, serializer);
+    sse_encode_bool(self.hasFill, serializer);
+    sse_encode_opt_box_autoadd_u_8(self.strokeColorIndex, serializer);
+    sse_encode_f_64(self.strokeWidthMm, serializer);
   }
 
   @protected

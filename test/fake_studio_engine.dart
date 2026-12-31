@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:open_stitch_studio/exporters/brother_palette.dart';
 import 'package:open_stitch_studio/src/rust/geom/boolean.dart' as rust_bool;
 import 'package:open_stitch_studio/src/rust/model/element.dart' as rust;
 import 'package:open_stitch_studio/src/rust/model/geometry.dart' as rust;
@@ -423,7 +424,23 @@ class FakeStudioEngine implements StudioEngine {
       )
       ..writeln('  <title>$label</title>');
     for (final o in objects) {
-      buf.writeln('  <path id="${o.id}" d="M 0 0 L 10 0 L 10 10 Z" fill="#000000"/>');
+      final fillHex =
+          '#${o.colorR.toRadixString(16).padLeft(2, '0')}${o.colorG.toRadixString(16).padLeft(2, '0')}${o.colorB.toRadixString(16).padLeft(2, '0')}'
+              .toUpperCase();
+      final fillAttr = o.hasFill ? fillHex : 'none';
+      final hasStroke = o.strokeColorIndex != null && o.strokeWidthMm > 0;
+      String strokeAttrs = 'stroke="none"';
+      if (hasStroke) {
+        final sc = BrotherPalette.byIndex(o.strokeColorIndex!);
+        final strokeHex =
+            '#${sc.r.toRadixString(16).padLeft(2, '0')}${sc.g.toRadixString(16).padLeft(2, '0')}${sc.b.toRadixString(16).padLeft(2, '0')}'
+                .toUpperCase();
+        strokeAttrs =
+            'stroke="$strokeHex" stroke-width="${o.strokeWidthMm.toStringAsFixed(2)}"';
+      }
+      buf.writeln(
+        '  <path id="${o.id}" d="M 0 0 L 10 0 L 10 10 Z" fill="$fillAttr" $strokeAttrs/>',
+      );
     }
     buf.writeln('</svg>');
     return buf.toString();

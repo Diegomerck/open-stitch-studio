@@ -84,6 +84,9 @@ fn make_obj(id: &str, brother_index: u8, name: &str, polys: Vec<Polygon2D>) -> S
         polygons: polys,
         satin_rails: None,
         params: StitchParams::default(),
+        has_fill: true,
+        stroke_color_index: None,
+        stroke_width_mm: 0.0,
     }
 }
 

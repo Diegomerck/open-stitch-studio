@@ -3,12 +3,16 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../exporters/brother_palette.dart';
 import '../src/rust/model/element.dart';
 import '../src/rust/model/geometry.dart';
 import '../src/rust/model/stitch_plan.dart';
+import '../studio/bezier_path.dart';
+import '../studio/snap_engine.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
 import 'app_settings.dart';
@@ -129,6 +133,17 @@ class _StudioCanvasState extends State<StudioCanvas> {
   Offset? _lastDrawTapScreen;
   Offset? _shapeStartDesignMm;
   Offset? _shapeCurrentDesignMm;
+  bool _isDraggingBezierHandle = false;
+  Offset? _bezierDownLocal;
+  bool _isHoveringBezierClose = false;
+  List<SmartGuideLine> _activeSmartGuides = const [];
+  Point2D? _activeSnapIndicatorDesignMm;
+  bool _isTranslatingSelected = false;
+  Bounds2D? _dragStartMovingBoundsHoopMm;
+  List<Bounds2D> _dragOtherBoundsHoopMm = const [];
+  Offset _dragRawAccumMm = Offset.zero;
+  Offset _dragAppliedMm = Offset.zero;
+  Offset? _dragStartPointerLocal;
 
   @override
   void dispose() {
@@ -418,6 +433,91 @@ class _StudioCanvasState extends State<StudioCanvas> {
       HardwareKeyboard.instance.logicalKeysPressed
           .contains(LogicalKeyboardKey.shiftRight);
 
+  bool get _isAltPressed =>
+      HardwareKeyboard.instance.isAltPressed ||
+      HardwareKeyboard.instance.logicalKeysPressed
+          .contains(LogicalKeyboardKey.altLeft) ||
+      HardwareKeyboard.instance.logicalKeysPressed
+          .contains(LogicalKeyboardKey.altRight);
+
+  List<Point2D> _collectPointSnapCandidates({NodeHandleRef? excludeNode}) {
+    final c = widget.controller;
+    if (!c.snapToPoints) return const [];
+    final pts = <Point2D>[
+      // Hoop center (0, 0) in design-mm.
+      Point2D(
+        x: c.activeBounds.maxX > c.activeBounds.minX ||
+                c.activeBounds.maxY > c.activeBounds.minY
+            ? (c.activeBounds.minX + c.activeBounds.maxX) * 0.5 - c.offsetXMm
+            : 0.0,
+        y: c.activeBounds.maxX > c.activeBounds.minX ||
+                c.activeBounds.maxY > c.activeBounds.minY
+            ? (c.activeBounds.minY + c.activeBounds.maxY) * 0.5 - c.offsetYMm
+            : 0.0,
+      ),
+    ];
+    for (final obj in c.visibleTransformedObjects) {
+      final bp = c.transformedBezierPathFor(obj.id);
+      if (bp != null) {
+        for (var i = 0; i < bp.anchors.length; i++) {
+          if (excludeNode != null &&
+              excludeNode.objectId == obj.id &&
+              excludeNode.target == NodeHandleTarget.bezierAnchor &&
+              excludeNode.pointIndex == i) {
+            continue;
+          }
+          pts.add(bp.anchors[i].position);
+        }
+        continue;
+      }
+      for (var pi = 0; pi < obj.polygons.length; pi++) {
+        final poly = obj.polygons[pi];
+        final step = nodeDisplayStep(poly.outer.length);
+        for (var i = 0; i < poly.outer.length; i += step) {
+          if (excludeNode != null &&
+              excludeNode.objectId == obj.id &&
+              excludeNode.target == NodeHandleTarget.outer &&
+              excludeNode.polygonIndex == pi &&
+              excludeNode.pointIndex == i) {
+            continue;
+          }
+          pts.add(poly.outer[i]);
+        }
+      }
+    }
+    return pts;
+  }
+
+  SnapResult _snapDesignOffset(
+    Offset rawMm,
+    _StudioViewport vp, {
+    NodeHandleRef? excludeNode,
+  }) {
+    final c = widget.controller;
+    return snapDesignPoint(
+      rawDesignMm: Point2D(x: rawMm.dx, y: rawMm.dy),
+      pxPerMm: vp.pxPerMm,
+      snapToGrid: c.snapToGrid,
+      gridSpacingMm: c.gridSpacingMm,
+      snapToPoints: c.snapToPoints,
+      bypassSnap: _isAltPressed,
+      pointCandidatesDesignMm: _collectPointSnapCandidates(
+        excludeNode: excludeNode,
+      ),
+      designCenterX: vp.designCenterX,
+      designCenterY: vp.designCenterY,
+      offsetXMm: vp.offsetXMm,
+      offsetYMm: vp.offsetYMm,
+    );
+  }
+
+  Bounds2D _boundsDesignToHoop(Bounds2D b, _StudioViewport vp) => Bounds2D(
+        minX: b.minX - vp.designCenterX + vp.offsetXMm,
+        minY: b.minY - vp.designCenterY + vp.offsetYMm,
+        maxX: b.maxX - vp.designCenterX + vp.offsetXMm,
+        maxY: b.maxY - vp.designCenterY + vp.offsetYMm,
+      );
+
   bool get _isCtrlPressed =>
       HardwareKeyboard.instance.isControlPressed ||
       HardwareKeyboard.instance.isMetaPressed ||
@@ -484,6 +584,47 @@ class _StudioCanvasState extends State<StudioCanvas> {
     final selectedNode = widget.controller.selectedNodeHandle;
     for (final obj in widget.controller.visibleTransformedObjects) {
       if (!selectedIds.contains(obj.id)) continue;
+
+      final bp = widget.controller.transformedBezierPathFor(obj.id);
+      if (bp != null) {
+        // Test handles first so they are easy to grab even when close to an anchor.
+        for (var i = 0; i < bp.anchors.length; i++) {
+          final a = bp.anchors[i];
+          if (a.outHandle != null) {
+            checkPoint(
+              a.outHandle!,
+              obj.id,
+              NodeHandleTarget.bezierOutHandle,
+              0,
+              0,
+              i,
+            );
+          }
+          if (a.inHandle != null) {
+            checkPoint(
+              a.inHandle!,
+              obj.id,
+              NodeHandleTarget.bezierInHandle,
+              0,
+              0,
+              i,
+            );
+          }
+        }
+        if (bestRef != null) return bestRef;
+        for (var i = 0; i < bp.anchors.length; i++) {
+          checkPoint(
+            bp.anchors[i].position,
+            obj.id,
+            NodeHandleTarget.bezierAnchor,
+            0,
+            0,
+            i,
+          );
+        }
+        continue;
+      }
+
       final sr = obj.satinRails;
       if (sr != null) {
         final stepA = nodeDisplayStep(sr.railA.length);
@@ -612,11 +753,55 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (c.isBezierTool) {
+      final draft = c.bezierDraftAnchors;
+      if (draft.isNotEmpty && c.canCloseBezier) {
+        final first = draft.first.position;
+        final firstScreen = vp.designMmToScreen(first.x, first.y);
+        if ((event.localPosition - firstScreen).distance <= 11.0) {
+          _lastDrawTapTime = null;
+          _lastDrawTapScreen = null;
+          _isDraggingBezierHandle = false;
+          _bezierDownLocal = null;
+          _isHoveringBezierClose = false;
+          c.commitBezierDraft(closed: true);
+          return;
+        }
+      }
+
+      final now = DateTime.now();
+      final isDoubleClick = _lastDrawTapTime != null &&
+          _lastDrawTapScreen != null &&
+          now.difference(_lastDrawTapTime!).inMilliseconds <= 320 &&
+          (event.localPosition - _lastDrawTapScreen!).distance <= 8.0;
+      if (isDoubleClick && c.canFinishBezierOpen) {
+        _lastDrawTapTime = null;
+        _lastDrawTapScreen = null;
+        _isDraggingBezierHandle = false;
+        _bezierDownLocal = null;
+        c.commitBezierDraft(closed: false);
+        return;
+      }
+
+      final rawMm = vp.screenToDesignMm(event.localPosition);
+      final snap = _snapDesignOffset(rawMm, vp);
+      _lastDrawTapTime = now;
+      _lastDrawTapScreen = event.localPosition;
+      _bezierDownLocal = event.localPosition;
+      _isDraggingBezierHandle = true;
+      _activeSnapIndicatorDesignMm = snap.didSnap ? snap.point : null;
+      c.addBezierDraftAnchor(snap.point);
+      return;
+    }
+
     if (c.isVectorShapeTool) {
-      final mm = vp.screenToDesignMm(event.localPosition);
+      final rawMm = vp.screenToDesignMm(event.localPosition);
+      final snap = _snapDesignOffset(rawMm, vp);
+      final mm = Offset(snap.point.x, snap.point.y);
       setState(() {
         _shapeStartDesignMm = mm;
         _shapeCurrentDesignMm = mm;
+        _activeSnapIndicatorDesignMm = snap.didSnap ? snap.point : null;
       });
       return;
     }
@@ -648,10 +833,12 @@ class _StudioCanvasState extends State<StudioCanvas> {
         }
       }
 
-      final mm = vp.screenToDesignMm(event.localPosition);
+      final rawMm = vp.screenToDesignMm(event.localPosition);
+      final snap = _snapDesignOffset(rawMm, vp);
       _lastDrawTapTime = now;
       _lastDrawTapScreen = event.localPosition;
-      c.addDraftPoint(Point2D(x: mm.dx, y: mm.dy));
+      _activeSnapIndicatorDesignMm = snap.didSnap ? snap.point : null;
+      c.addDraftPoint(snap.point);
       return;
     }
 
@@ -721,7 +908,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
     if (tool == StudioTool.select) {
       _isDraggingDesign = true;
       _dragMovedDesign = false;
+      _isTranslatingSelected = false;
       _lastPanPointer = event.localPosition;
+      _dragStartPointerLocal = event.localPosition;
       _lastSelectDragDesignMm = vp.screenToDesignMm(event.localPosition);
     }
   }
@@ -754,8 +943,22 @@ class _StudioCanvasState extends State<StudioCanvas> {
     final c = widget.controller;
     final tool = c.activeTool;
 
+    if (_isDraggingBezierHandle && c.isBezierTool && c.isBezierDraft) {
+      if (_bezierDownLocal != null &&
+          (event.localPosition - _bezierDownLocal!).distance >= 3.0) {
+        final mm = vp.screenToDesignMm(event.localPosition);
+        c.updateLastBezierDraftHandle(
+          Point2D(x: mm.dx, y: mm.dy),
+          breakSymmetry: _isAltPressed,
+        );
+      }
+      return;
+    }
+
     if (c.isVectorShapeTool && _shapeStartDesignMm != null) {
       var curr = vp.screenToDesignMm(event.localPosition);
+      final snap = _snapDesignOffset(curr, vp);
+      curr = Offset(snap.point.x, snap.point.y);
       if (_isShiftPressed) {
         final dx = curr.dx - _shapeStartDesignMm!.dx;
         final dy = curr.dy - _shapeStartDesignMm!.dy;
@@ -767,13 +970,17 @@ class _StudioCanvasState extends State<StudioCanvas> {
       }
       setState(() {
         _shapeCurrentDesignMm = curr;
+        _activeSnapIndicatorDesignMm = snap.didSnap ? snap.point : null;
       });
       return;
     }
 
     if (c.isDrawingTool) {
+      final raw = vp.screenToDesignMm(event.localPosition);
+      final snap = _snapDesignOffset(raw, vp);
       setState(() {
-        _drawHoverDesignMm = vp.screenToDesignMm(event.localPosition);
+        _drawHoverDesignMm = Offset(snap.point.x, snap.point.y);
+        _activeSnapIndicatorDesignMm = snap.didSnap ? snap.point : null;
       });
       return;
     }
@@ -786,8 +993,26 @@ class _StudioCanvasState extends State<StudioCanvas> {
         _nodeDragStarted = true;
         c.beginNodeDrag();
       }
-      final mm = vp.screenToDesignMm(event.localPosition);
-      c.moveNodeVertex(_activeNodeHandle!, Point2D(x: mm.dx, y: mm.dy));
+      final rawMm = vp.screenToDesignMm(event.localPosition);
+      final isHandle =
+          _activeNodeHandle!.target == NodeHandleTarget.bezierInHandle ||
+              _activeNodeHandle!.target == NodeHandleTarget.bezierOutHandle;
+      final snap = isHandle
+          ? SnapResult(
+              point: Point2D(x: rawMm.dx, y: rawMm.dy),
+              snappedX: false,
+              snappedY: false,
+              kind: SnapKind.none,
+            )
+          : _snapDesignOffset(rawMm, vp, excludeNode: _activeNodeHandle);
+      setState(() {
+        _activeSnapIndicatorDesignMm = snap.didSnap ? snap.point : null;
+      });
+      c.moveNodeVertex(
+        _activeNodeHandle!,
+        snap.point,
+        breakSymmetry: _isAltPressed,
+      );
       return;
     }
 
@@ -811,12 +1036,97 @@ class _StudioCanvasState extends State<StudioCanvas> {
       if (!_dragMovedDesign && deltaPx.distance < 4.0) return;
       if (!_dragMovedDesign) {
         _dragMovedDesign = true;
-        c.beginDragOffset();
+        _dragRawAccumMm = Offset.zero;
+        _dragAppliedMm = Offset.zero;
+
+        // Check whether dragging an unlocked selected object independently
+        // (so Smart Guides align it against sibling objects & hoop center).
+        final visible = c.visibleTransformedObjects;
+        final startMm = vp.screenToDesignMm(_dragStartPointerLocal ?? _lastPanPointer!);
+        final hitId = hitTestObjects(
+          visible,
+          startMm.dx,
+          startMm.dy,
+          toleranceMm: math.max(1.5, 8.0 / vp.pxPerMm),
+        );
+        final lockedIds = c.lockedObjectIds;
+        final selectedIds = c.selectedObjectIds;
+        final canTranslateSelected = hitId != null &&
+            selectedIds.contains(hitId) &&
+            !lockedIds.contains(hitId) &&
+            selectedIds.length < visible.length;
+
+        if (canTranslateSelected) {
+          _isTranslatingSelected = true;
+          final movingObjs = visible
+              .where((o) => selectedIds.contains(o.id) && !lockedIds.contains(o.id))
+              .toList(growable: false);
+          final otherObjs = visible
+              .where((o) => !selectedIds.contains(o.id))
+              .toList(growable: false);
+          _dragStartMovingBoundsHoopMm =
+              _boundsDesignToHoop(computeObjectsBounds(movingObjs), vp);
+          _dragOtherBoundsHoopMm = otherObjs
+              .map((o) => _boundsDesignToHoop(objectBounds(o), vp))
+              .toList(growable: false);
+          c.beginObjectTranslate();
+        } else {
+          _isTranslatingSelected = false;
+          final hasBounds = c.activeBounds.maxX > c.activeBounds.minX ||
+              c.activeBounds.maxY > c.activeBounds.minY;
+          _dragStartMovingBoundsHoopMm = hasBounds
+              ? _boundsDesignToHoop(c.activeBounds, vp)
+              : null;
+          _dragOtherBoundsHoopMm = const [];
+          c.beginDragOffset();
+        }
       }
+
       final prev = vp.screenToHoopMm(_lastPanPointer!);
       final curr = vp.screenToHoopMm(event.localPosition);
-      c.updateDragOffset(curr.dx - prev.dx, curr.dy - prev.dy);
+      _dragRawAccumMm += curr - prev;
       _lastPanPointer = event.localPosition;
+
+      var targetDelta = _dragRawAccumMm;
+      var guides = const <SmartGuideLine>[];
+      final startBounds = _dragStartMovingBoundsHoopMm;
+      if (startBounds != null) {
+        final candidateBounds = Bounds2D(
+          minX: startBounds.minX + _dragRawAccumMm.dx,
+          minY: startBounds.minY + _dragRawAccumMm.dy,
+          maxX: startBounds.maxX + _dragRawAccumMm.dx,
+          maxY: startBounds.maxY + _dragRawAccumMm.dy,
+        );
+        final snapRes = computeObjectTranslationSnap(
+          movingBoundsHoopMm: candidateBounds,
+          otherObjectBoundsHoopMm: _dragOtherBoundsHoopMm,
+          hoopWidthMm: c.machinePreset.hoopWidthMm,
+          hoopHeightMm: c.machinePreset.hoopHeightMm,
+          pxPerMm: vp.pxPerMm,
+          smartGuidesEnabled: c.smartGuidesEnabled,
+          snapToGrid: c.snapToGrid,
+          gridSpacingMm: c.gridSpacingMm,
+          bypassSnap: _isAltPressed,
+        );
+        targetDelta = Offset(
+          _dragRawAccumMm.dx + snapRes.dxMm,
+          _dragRawAccumMm.dy + snapRes.dyMm,
+        );
+        guides = snapRes.guides;
+      }
+
+      final stepDelta = targetDelta - _dragAppliedMm;
+      _dragAppliedMm = targetDelta;
+      if (_isTranslatingSelected) {
+        c.updateObjectTranslate(stepDelta.dx, stepDelta.dy);
+      } else {
+        c.updateDragOffset(stepDelta.dx, stepDelta.dy);
+      }
+      if (!listEquals(_activeSmartGuides, guides)) {
+        setState(() {
+          _activeSmartGuides = guides;
+        });
+      }
     }
   }
 
@@ -908,10 +1218,17 @@ class _StudioCanvasState extends State<StudioCanvas> {
       _nodeDragStarted = false;
       _nodeDownLocal = null;
       _activeNodeHandle = null;
+      _activeSnapIndicatorDesignMm = null;
       if (didDrag) {
         c.endNodeDrag();
       }
       setState(() {});
+      return;
+    }
+
+    if (_isDraggingBezierHandle) {
+      _isDraggingBezierHandle = false;
+      _bezierDownLocal = null;
       return;
     }
 
@@ -935,6 +1252,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
       setState(() {
         _shapeStartDesignMm = null;
         _shapeCurrentDesignMm = null;
+        _activeSnapIndicatorDesignMm = null;
       });
       if (pts.length >= 3) {
         c.commitVectorShape(pts);
@@ -973,12 +1291,26 @@ class _StudioCanvasState extends State<StudioCanvas> {
 
     if (_isDraggingDesign) {
       final wasDrag = _dragMovedDesign;
+      final wasTranslating = _isTranslatingSelected;
       _isDraggingDesign = false;
       _dragMovedDesign = false;
+      _isTranslatingSelected = false;
+      _dragStartMovingBoundsHoopMm = null;
+      _dragOtherBoundsHoopMm = const [];
+      _dragStartPointerLocal = null;
       _lastPanPointer = null;
       _lastSelectDragDesignMm = null;
+      final hadGuides = _activeSmartGuides.isNotEmpty;
+      _activeSmartGuides = const [];
       if (wasDrag) {
-        c.endDragOffset();
+        if (wasTranslating) {
+          c.endObjectTranslate();
+        } else {
+          c.endDragOffset();
+        }
+        if (hadGuides) {
+          setState(() {});
+        }
       } else {
         final mm = vp.screenToDesignMm(event.localPosition);
         final hitId = hitTestObjects(
@@ -999,9 +1331,15 @@ class _StudioCanvasState extends State<StudioCanvas> {
       c.endNodeDrag();
     }
     if (_isDraggingDesign && _dragMovedDesign) {
-      c.endDragOffset();
+      if (_isTranslatingSelected) {
+        c.endObjectTranslate();
+      } else {
+        c.endDragOffset();
+      }
     }
-    final hadPan = _isPanning;
+    final hadPan = _isPanning ||
+        _activeSmartGuides.isNotEmpty ||
+        _activeSnapIndicatorDesignMm != null;
     _isPanning = false;
     _isRightButtonDown = false;
     _rightDragged = false;
@@ -1013,11 +1351,19 @@ class _StudioCanvasState extends State<StudioCanvas> {
     _activeNodeHandle = null;
     _isDraggingDesign = false;
     _dragMovedDesign = false;
+    _isTranslatingSelected = false;
+    _dragStartMovingBoundsHoopMm = null;
+    _dragOtherBoundsHoopMm = const [];
+    _dragStartPointerLocal = null;
+    _activeSmartGuides = const [];
+    _activeSnapIndicatorDesignMm = null;
     _lastPanPointer = null;
     _lastSelectDragDesignMm = null;
     _lastEraserDesignMm = null;
     _shapeStartDesignMm = null;
     _shapeCurrentDesignMm = null;
+    _isDraggingBezierHandle = false;
+    _bezierDownLocal = null;
     if (hadPan) {
       setState(() {});
     }
@@ -1084,9 +1430,12 @@ class _StudioCanvasState extends State<StudioCanvas> {
           color: bg,
           child: LayoutBuilder(
             builder: (context, outerConstraints) {
+              final showRulers = c.showRulers;
+              final topRulerH = showRulers ? _topRulerHeight : 0.0;
+              final leftRulerW = showRulers ? _leftRulerWidth : 0.0;
               final plotSize = Size(
-                math.max(10, outerConstraints.maxWidth - _leftRulerWidth),
-                math.max(10, outerConstraints.maxHeight - _topRulerHeight),
+                math.max(10, outerConstraints.maxWidth - leftRulerW),
+                math.max(10, outerConstraints.maxHeight - topRulerH),
               );
               final vp = _computeViewport(plotSize);
               final selectionBox =
@@ -1122,79 +1471,81 @@ class _StudioCanvasState extends State<StudioCanvas> {
               return Column(
                 children: [
                   // Top Ruler Strip
-                  SizedBox(
-                    height: _topRulerHeight,
-                    child: Row(
-                      children: [
-                        Container(
-                          width: _leftRulerWidth,
-                          height: _topRulerHeight,
-                          decoration: BoxDecoration(
-                            color: rulerBg,
-                            border: Border(
-                              right: BorderSide(color: cs.outlineVariant),
-                              bottom: BorderSide(color: cs.outlineVariant),
+                  if (showRulers)
+                    SizedBox(
+                      height: _topRulerHeight,
+                      child: Row(
+                        children: [
+                          Container(
+                            width: _leftRulerWidth,
+                            height: _topRulerHeight,
+                            decoration: BoxDecoration(
+                              color: rulerBg,
+                              border: Border(
+                                right: BorderSide(color: cs.outlineVariant),
+                                bottom: BorderSide(color: cs.outlineVariant),
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: Text(
+                              'mm',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w700,
+                                color: rulerFg,
+                              ),
                             ),
                           ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            'mm',
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w700,
-                              color: rulerFg,
+                          Expanded(
+                            child: ValueListenableBuilder<Offset?>(
+                              valueListenable:
+                                  widget.canvasController.cursorMmNotifier,
+                              builder: (context, cursorMm, _) {
+                                return CustomPaint(
+                                  size: Size(plotSize.width, _topRulerHeight),
+                                  painter: _RulerPainter(
+                                    horizontal: true,
+                                    viewport: vp,
+                                    cursorMm: cursorMm,
+                                    bgColor: rulerBg,
+                                    fgColor: rulerFg,
+                                    borderColor: cs.outlineVariant,
+                                    accentColor: cs.primary,
+                                  ),
+                                );
+                              },
                             ),
                           ),
-                        ),
-                        Expanded(
-                          child: ValueListenableBuilder<Offset?>(
-                            valueListenable:
-                                widget.canvasController.cursorMmNotifier,
-                            builder: (context, cursorMm, _) {
-                              return CustomPaint(
-                                size: Size(plotSize.width, _topRulerHeight),
-                                painter: _RulerPainter(
-                                  horizontal: true,
-                                  viewport: vp,
-                                  cursorMm: cursorMm,
-                                  bgColor: rulerBg,
-                                  fgColor: rulerFg,
-                                  borderColor: cs.outlineVariant,
-                                  accentColor: cs.primary,
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
 
                   // Left Ruler + Infinite Hoop Plot Area
                   Expanded(
                     child: Row(
                       children: [
-                        SizedBox(
-                          width: _leftRulerWidth,
-                          child: ValueListenableBuilder<Offset?>(
-                            valueListenable:
-                                widget.canvasController.cursorMmNotifier,
-                            builder: (context, cursorMm, _) {
-                              return CustomPaint(
-                                size: Size(_leftRulerWidth, plotSize.height),
-                                painter: _RulerPainter(
-                                  horizontal: false,
-                                  viewport: vp,
-                                  cursorMm: cursorMm,
-                                  bgColor: rulerBg,
-                                  fgColor: rulerFg,
-                                  borderColor: cs.outlineVariant,
-                                  accentColor: cs.primary,
-                                ),
-                              );
-                            },
+                        if (showRulers)
+                          SizedBox(
+                            width: _leftRulerWidth,
+                            child: ValueListenableBuilder<Offset?>(
+                              valueListenable:
+                                  widget.canvasController.cursorMmNotifier,
+                              builder: (context, cursorMm, _) {
+                                return CustomPaint(
+                                  size: Size(_leftRulerWidth, plotSize.height),
+                                  painter: _RulerPainter(
+                                    horizontal: false,
+                                    viewport: vp,
+                                    cursorMm: cursorMm,
+                                    bgColor: rulerBg,
+                                    fgColor: rulerFg,
+                                    borderColor: cs.outlineVariant,
+                                    accentColor: cs.primary,
+                                  ),
+                                );
+                              },
+                            ),
                           ),
-                        ),
                         Expanded(
                           child: ClipRect(
                             child: MouseRegion(
@@ -1207,11 +1558,43 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                   setState(
                                     () => _eraserHoverLocal = e.localPosition,
                                   );
+                                } else if (c.isBezierTool) {
+                                  final rawHover =
+                                      vp.screenToDesignMm(e.localPosition);
+                                  var nearClose = false;
+                                  if (c.canCloseBezier &&
+                                      c.bezierDraftAnchors.isNotEmpty) {
+                                    final first =
+                                        c.bezierDraftAnchors.first.position;
+                                    final firstPx =
+                                        vp.designMmToScreen(first.x, first.y);
+                                    nearClose = (e.localPosition - firstPx)
+                                            .distance <=
+                                        11.0;
+                                  }
+                                  final snap = nearClose
+                                      ? null
+                                      : _snapDesignOffset(rawHover, vp);
+                                  setState(() {
+                                    _drawHoverDesignMm = snap == null
+                                        ? rawHover
+                                        : Offset(snap.point.x, snap.point.y);
+                                    _activeSnapIndicatorDesignMm =
+                                        snap != null && snap.didSnap
+                                            ? snap.point
+                                            : null;
+                                    _isHoveringBezierClose = nearClose;
+                                  });
                                 } else if (c.isDrawingTool) {
-                                  setState(
-                                    () => _drawHoverDesignMm =
-                                        vp.screenToDesignMm(e.localPosition),
-                                  );
+                                  final rawHover =
+                                      vp.screenToDesignMm(e.localPosition);
+                                  final snap = _snapDesignOffset(rawHover, vp);
+                                  setState(() {
+                                    _drawHoverDesignMm =
+                                        Offset(snap.point.x, snap.point.y);
+                                    _activeSnapIndicatorDesignMm =
+                                        snap.didSnap ? snap.point : null;
+                                  });
                                 } else if (c.activeTool ==
                                         StudioTool.nodeEdit &&
                                     !_isDraggingNode) {
@@ -1238,11 +1621,13 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                 widget.canvasController.setCursorMm(null);
                                 if (_eraserHoverLocal != null ||
                                     _drawHoverDesignMm != null ||
+                                    _isHoveringBezierClose ||
                                     _hoveredNodeHandle != null ||
                                     _hoveredSegmentTarget != null) {
                                   setState(() {
                                     _eraserHoverLocal = null;
                                     _drawHoverDesignMm = null;
+                                    _isHoveringBezierClose = false;
                                     _hoveredNodeHandle = null;
                                     _hoveredSegmentTarget = null;
                                   });
@@ -1287,7 +1672,13 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                           hoopOverflow: c.exceedsHoop,
                                           lightFabric: c.lightFabric,
                                           showGrid: c.showGrid,
+                                          gridSpacingMm: c.gridSpacingMm,
+                                          smartGuides: _activeSmartGuides,
+                                          snapIndicatorDesignMm:
+                                              _activeSnapIndicatorDesignMm,
                                           showHoop: c.showHoop,
+                                          isVectorMode: c.workspaceMode ==
+                                              StudioWorkspaceMode.vector,
                                           showVectors: c.showVectors ||
                                               c.workspaceMode ==
                                                   StudioWorkspaceMode.vector,
@@ -1313,6 +1704,18 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                               ? c.activeTool
                                               : null,
                                           draftPoints: c.draftPoints,
+                                          bezierDraftAnchors:
+                                              c.bezierDraftAnchors,
+                                          hoveringBezierClose:
+                                              _isHoveringBezierClose,
+                                          selectedBezierPaths: {
+                                            for (final id in c.selectedObjectIds)
+                                              if (c.transformedBezierPathFor(
+                                                      id) !=
+                                                  null)
+                                                id: c.transformedBezierPathFor(
+                                                    id)!,
+                                          },
                                           drawHoverDesignMm: _drawHoverDesignMm,
                                           drawColor: Color(
                                             c.activeDrawColor.argb,
@@ -1340,6 +1743,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                     if (c.activeItems.isEmpty &&
                                         !c.isBusy &&
                                         !c.isDrawingTool &&
+                                        !c.isBezierTool &&
                                         !c.isVectorShapeTool)
                                       Center(
                                         child: Card(
@@ -1724,6 +2128,159 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                         ),
                                       ),
 
+                                    // Pen / Bézier curve HUD badge (B)
+                                    if (c.isBezierTool)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: cs.surface.withValues(
+                                                alpha: 0.94,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: cs.primary,
+                                              ),
+                                            ),
+                                            child: Wrap(
+                                              spacing: 8,
+                                              runSpacing: 4,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Tooltip(
+                                                  message: s.applyColorTooltip,
+                                                  child: InkWell(
+                                                    onTap: () async {
+                                                      final chosen =
+                                                          await showBrotherColorPickerDialog(
+                                                        context,
+                                                        currentIndex: c
+                                                            .activeDrawColor
+                                                            .index,
+                                                      );
+                                                      if (chosen != null) {
+                                                        c.setCustomDrawColor(
+                                                          chosen,
+                                                        );
+                                                      }
+                                                    },
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      10,
+                                                    ),
+                                                    child: Container(
+                                                      width: 14,
+                                                      height: 14,
+                                                      decoration: BoxDecoration(
+                                                        color: Color(
+                                                          c.activeDrawColor
+                                                              .argb,
+                                                        ),
+                                                        shape: BoxShape.circle,
+                                                        border: Border.all(
+                                                          color: cs.outline,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                Text(
+                                                  s.bezierDraftHint(
+                                                    c.bezierDraftAnchors.length,
+                                                  ),
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: cs.onSurface,
+                                                  ),
+                                                ),
+                                                FilledButton.tonal(
+                                                  onPressed: c.canCloseBezier
+                                                      ? () =>
+                                                          c.commitBezierDraft(
+                                                            closed: true,
+                                                          )
+                                                      : null,
+                                                  style: FilledButton.styleFrom(
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    minimumSize:
+                                                        const Size(0, 24),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    s.bezierCloseFill,
+                                                    style: const TextStyle(
+                                                      fontSize: 10.5,
+                                                    ),
+                                                  ),
+                                                ),
+                                                OutlinedButton(
+                                                  onPressed:
+                                                      c.canFinishBezierOpen
+                                                          ? () => c
+                                                              .commitBezierDraft(
+                                                                closed: false,
+                                                              )
+                                                          : null,
+                                                  style:
+                                                      OutlinedButton.styleFrom(
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    minimumSize:
+                                                        const Size(0, 24),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    s.bezierFinishOpen,
+                                                    style: const TextStyle(
+                                                      fontSize: 10.5,
+                                                    ),
+                                                  ),
+                                                ),
+                                                TextButton(
+                                                  onPressed: c.isBezierDraft
+                                                      ? c.cancelBezierDraft
+                                                      : null,
+                                                  style: TextButton.styleFrom(
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    minimumSize:
+                                                        const Size(0, 24),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 6,
+                                                    ),
+                                                  ),
+                                                  child: Text(
+                                                    s.cancelDrawing,
+                                                    style: const TextStyle(
+                                                      fontSize: 10.5,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
                                     // Manual drawing HUD badge (R / S / F)
                                     if (c.isDrawingTool)
                                       Positioned(
@@ -1888,6 +2445,49 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                     color: cs.onSurface,
                                                   ),
                                                 ),
+                                                if (c.selectedBezierNodeMode !=
+                                                    null) ...[
+                                                  for (final mode in const [
+                                                    BezierNodeMode.corner,
+                                                    BezierNodeMode.smooth,
+                                                    BezierNodeMode.symmetric,
+                                                  ])
+                                                    ChoiceChip(
+                                                      key: ValueKey(
+                                                        'bezier_mode_${mode.name}',
+                                                      ),
+                                                      showCheckmark: false,
+                                                      label: Text(
+                                                        switch (mode) {
+                                                          BezierNodeMode.corner =>
+                                                            s.bezierNodeCorner,
+                                                          BezierNodeMode.smooth =>
+                                                            s.bezierNodeSmooth,
+                                                          BezierNodeMode.symmetric =>
+                                                            s.bezierNodeSymmetric,
+                                                        },
+                                                        style: const TextStyle(
+                                                          fontSize: 10,
+                                                        ),
+                                                      ),
+                                                      selected: c
+                                                              .selectedBezierNodeMode ==
+                                                          mode,
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      materialTapTargetSize:
+                                                          MaterialTapTargetSize
+                                                              .shrinkWrap,
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 4,
+                                                      ),
+                                                      onSelected: (_) => c
+                                                          .setSelectedBezierNodeMode(
+                                                        mode,
+                                                      ),
+                                                    ),
+                                                ],
                                                 if (c.selectedNodeHandle !=
                                                     null)
                                                   Tooltip(
@@ -2071,6 +2671,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
       StudioTool.drawRunning ||
       StudioTool.drawSatin ||
       StudioTool.drawTatami ||
+      StudioTool.drawBezier ||
       StudioTool.drawRect ||
       StudioTool.drawEllipse ||
       StudioTool.drawPolygon =>
@@ -2294,7 +2895,11 @@ class _StudioCanvasPainter extends CustomPainter {
     required this.hoopOverflow,
     required this.lightFabric,
     required this.showGrid,
+    required this.gridSpacingMm,
+    required this.smartGuides,
+    required this.snapIndicatorDesignMm,
     required this.showHoop,
+    required this.isVectorMode,
     required this.showVectors,
     required this.showNodes,
     required this.selectedNodeHandle,
@@ -2305,6 +2910,9 @@ class _StudioCanvasPainter extends CustomPainter {
     required this.eraserRadiusPx,
     required this.activeDrawTool,
     required this.draftPoints,
+    required this.bezierDraftAnchors,
+    required this.hoveringBezierClose,
+    required this.selectedBezierPaths,
     required this.drawHoverDesignMm,
     required this.drawColor,
     required this.drawSatinWidthMm,
@@ -2328,7 +2936,11 @@ class _StudioCanvasPainter extends CustomPainter {
   final bool hoopOverflow;
   final bool lightFabric;
   final bool showGrid;
+  final double gridSpacingMm;
+  final List<SmartGuideLine> smartGuides;
+  final Point2D? snapIndicatorDesignMm;
   final bool showHoop;
+  final bool isVectorMode;
   final bool showVectors;
   final bool showNodes;
   final NodeHandleRef? selectedNodeHandle;
@@ -2339,6 +2951,9 @@ class _StudioCanvasPainter extends CustomPainter {
   final double eraserRadiusPx;
   final StudioTool? activeDrawTool;
   final List<Point2D> draftPoints;
+  final List<BezierAnchor> bezierDraftAnchors;
+  final bool hoveringBezierClose;
+  final Map<String, StudioBezierPath> selectedBezierPaths;
   final Offset? drawHoverDesignMm;
   final Color drawColor;
   final double drawSatinWidthMm;
@@ -2358,8 +2973,17 @@ class _StudioCanvasPainter extends CustomPainter {
 
     final pxPerMm = viewport.pxPerMm;
 
-    // 1. Millimeter grid (10 mm minor / 50 mm major)
+    // 1. Millimeter grid (configurable spacing with automatic zoom coarsening)
     if (showGrid && pxPerMm > 0.5) {
+      var step = math.max(1.0, gridSpacingMm);
+      while (step * pxPerMm < 6.0 && step < 100.0) {
+        step *= step == 2.0 ? 2.5 : 2.0;
+      }
+      final majorStep = step <= 2.0
+          ? 10.0
+          : step <= 5.0
+              ? 25.0
+              : 50.0;
       final minorPaint = Paint()
         ..color =
             lightFabric ? const Color(0xFFE0E0D8) : const Color(0xFF1F2A35)
@@ -2369,27 +2993,27 @@ class _StudioCanvasPainter extends CustomPainter {
             lightFabric ? const Color(0xFFCBCBC0) : const Color(0xFF2D3C4A)
         ..strokeWidth = 1.2;
 
-      final minX = (-viewport.originScreen.dx / pxPerMm / 10.0).floor() * 10.0;
+      final minX = (-viewport.originScreen.dx / pxPerMm / step).floor() * step;
       final maxX =
-          ((size.width - viewport.originScreen.dx) / pxPerMm / 10.0).ceil() *
-              10.0;
-      final minY = (-viewport.originScreen.dy / pxPerMm / 10.0).floor() * 10.0;
+          ((size.width - viewport.originScreen.dx) / pxPerMm / step).ceil() *
+              step;
+      final minY = (-viewport.originScreen.dy / pxPerMm / step).floor() * step;
       final maxY =
-          ((size.height - viewport.originScreen.dy) / pxPerMm / 10.0).ceil() *
-              10.0;
+          ((size.height - viewport.originScreen.dy) / pxPerMm / step).ceil() *
+              step;
 
-      for (var x = minX; x <= maxX; x += 10.0) {
+      for (var x = minX; x <= maxX; x += step) {
         final sx = viewport.hoopMmToScreen(x, 0).dx;
-        final isMajor = (x.round() % 50 == 0);
+        final isMajor = ((x / majorStep).roundToDouble() - (x / majorStep)).abs() < 1e-4;
         canvas.drawLine(
           Offset(sx, 0),
           Offset(sx, size.height),
           isMajor ? majorPaint : minorPaint,
         );
       }
-      for (var y = minY; y <= maxY; y += 10.0) {
+      for (var y = minY; y <= maxY; y += step) {
         final sy = viewport.hoopMmToScreen(0, y).dy;
-        final isMajor = (y.round() % 50 == 0);
+        final isMajor = ((y / majorStep).roundToDouble() - (y / majorStep)).abs() < 1e-4;
         canvas.drawLine(
           Offset(0, sy),
           Offset(size.width, sy),
@@ -2457,9 +3081,11 @@ class _StudioCanvasPainter extends CustomPainter {
       tp.paint(canvas, Offset(hoopRect.left + 8, hoopRect.top - 18));
     }
 
-    // 3. Stitches — either progressive Slow Redraw Simulator or cached texture
+    // 3. Stitches OR live Vector appearance rendering
     if (simulatorVisible && simulatorTimeline.totalStitches > 0) {
       _paintSimulatedStitches(canvas, simulatorStitchNotifier.value);
+    } else if (isVectorMode) {
+      _paintVectorObjects(canvas);
     } else {
       final img = cachedStitchImage;
       final imgBounds = cachedImageBoundsMm;
@@ -2565,6 +3191,19 @@ class _StudioCanvasPainter extends CustomPainter {
 
       for (final obj in visibleObjects) {
         if (!selectedIds.contains(obj.id)) continue;
+        final bp = selectedBezierPaths[obj.id];
+        if (bp != null && showNodes) {
+          final curvePath = _buildBezierScreenPath(bp.anchors, closed: bp.closed);
+          canvas.drawPath(curvePath, haloPaint);
+          canvas.drawPath(curvePath, linePaint);
+          _paintBezierHandles(
+            canvas,
+            bp.anchors,
+            objectId: obj.id,
+            drawAnchors: true,
+          );
+          continue;
+        }
         for (var pi = 0; pi < obj.polygons.length; pi++) {
           final poly = obj.polygons[pi];
           final closed = !isOpenPolygon(poly);
@@ -2724,6 +3363,11 @@ class _StudioCanvasPainter extends CustomPainter {
       _paintDrawDraft(canvas);
     }
 
+    // 5b2. Pen / Bézier curve draft overlay (B)
+    if (bezierDraftAnchors.isNotEmpty) {
+      _paintBezierDraft(canvas);
+    }
+
     // 5c. Vector shape primitive live drag preview (U / O / P)
     if (shapePreviewPoints != null &&
         shapePreviewPoints!.length >= 3 &&
@@ -2767,6 +3411,161 @@ class _StudioCanvasPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.6,
       );
+    }
+
+    // 8. Smart Guide alignment lines (subtle teal/cyan)
+    if (smartGuides.isNotEmpty) {
+      for (final g in smartGuides) {
+        final color = g.isHoopCenter
+            ? const Color(0xDD14B8A6)
+            : const Color(0xDD06B6D4);
+        final gp = Paint()
+          ..color = color
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = g.isHoopCenter ? 1.4 : 1.15;
+        final a = g.isVertical
+            ? viewport.hoopMmToScreen(g.coordHoopMm, g.startCrossHoopMm)
+            : viewport.hoopMmToScreen(g.startCrossHoopMm, g.coordHoopMm);
+        final b = g.isVertical
+            ? viewport.hoopMmToScreen(g.coordHoopMm, g.endCrossHoopMm)
+            : viewport.hoopMmToScreen(g.endCrossHoopMm, g.coordHoopMm);
+        _drawDashedScreenLine(canvas, a, b, gp);
+        // Tiny center diamond tick for clarity.
+        final mid = Offset((a.dx + b.dx) * 0.5, (a.dy + b.dy) * 0.5);
+        final diamond = Path()
+          ..moveTo(mid.dx, mid.dy - 3.5)
+          ..lineTo(mid.dx + 3.5, mid.dy)
+          ..lineTo(mid.dx, mid.dy + 3.5)
+          ..lineTo(mid.dx - 3.5, mid.dy)
+          ..close();
+        canvas.drawPath(diamond, Paint()..color = color);
+      }
+    }
+
+    // 9. Active point/grid snap target indicator
+    if (snapIndicatorDesignMm != null) {
+      final sp = viewport.designMmToScreen(
+        snapIndicatorDesignMm!.x,
+        snapIndicatorDesignMm!.y,
+      );
+      canvas.drawCircle(
+        sp,
+        6.0,
+        Paint()
+          ..color = const Color(0xAA06B6D4)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+    }
+  }
+
+  void _paintVectorObjects(Canvas canvas) {
+    final pxPerMm = viewport.pxPerMm;
+    for (final obj in visibleObjects) {
+      final fillColor = Color.fromARGB(255, obj.colorR, obj.colorG, obj.colorB);
+      final hasStroke = obj.strokeColorIndex != null && obj.strokeWidthMm > 0.0;
+      final strokePaint = hasStroke
+          ? (Paint()
+            ..color = Color(BrotherPalette.byIndex(obj.strokeColorIndex!).argb)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = math.max(1.0, obj.strokeWidthMm * pxPerMm)
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round)
+          : null;
+
+      final closedPath = Path()..fillType = PathFillType.evenOdd;
+      var hasClosed = false;
+      final openPath = Path();
+      var hasOpen = false;
+
+      for (final poly in obj.polygons) {
+        if (isOpenPolygon(poly)) {
+          if (poly.outer.length >= 2) {
+            final p0 = viewport.designMmToScreen(
+              poly.outer.first.x,
+              poly.outer.first.y,
+            );
+            openPath.moveTo(p0.dx, p0.dy);
+            for (var i = 1; i < poly.outer.length; i++) {
+              final p = viewport.designMmToScreen(
+                poly.outer[i].x,
+                poly.outer[i].y,
+              );
+              openPath.lineTo(p.dx, p.dy);
+            }
+            hasOpen = true;
+          }
+        } else {
+          final p0 = viewport.designMmToScreen(
+            poly.outer.first.x,
+            poly.outer.first.y,
+          );
+          closedPath.moveTo(p0.dx, p0.dy);
+          for (var i = 1; i < poly.outer.length; i++) {
+            final p = viewport.designMmToScreen(
+              poly.outer[i].x,
+              poly.outer[i].y,
+            );
+            closedPath.lineTo(p.dx, p.dy);
+          }
+          closedPath.close();
+          for (final hole in poly.holes) {
+            if (hole.points.length < 3) continue;
+            final h0 = viewport.designMmToScreen(
+              hole.points.first.x,
+              hole.points.first.y,
+            );
+            closedPath.moveTo(h0.dx, h0.dy);
+            for (var i = 1; i < hole.points.length; i++) {
+              final p = viewport.designMmToScreen(
+                hole.points[i].x,
+                hole.points[i].y,
+              );
+              closedPath.lineTo(p.dx, p.dy);
+            }
+            closedPath.close();
+          }
+          hasClosed = true;
+        }
+      }
+
+      if (hasClosed) {
+        if (obj.hasFill) {
+          canvas.drawPath(
+            closedPath,
+            Paint()
+              ..color = fillColor
+              ..style = PaintingStyle.fill,
+          );
+        }
+        if (strokePaint != null) {
+          canvas.drawPath(closedPath, strokePaint);
+        }
+      }
+
+      if (hasOpen) {
+        final op = strokePaint ??
+            (Paint()
+              ..color = fillColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = math.max(1.2, 0.4 * pxPerMm)
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round);
+        canvas.drawPath(openPath, op);
+      }
+
+      final sr = obj.satinRails;
+      if (sr != null) {
+        final rp = strokePaint ??
+            (Paint()
+              ..color = fillColor
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = math.max(1.2, 0.4 * pxPerMm)
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round);
+        _drawPolyline(canvas, sr.railA, rp, closed: false);
+        _drawPolyline(canvas, sr.railB, rp, closed: false);
+      }
     }
   }
 
@@ -2967,6 +3766,198 @@ class _StudioCanvasPainter extends CustomPainter {
         canvas.drawCircle(pos, 6.0, ring);
         canvas.drawCircle(pos, 3.5, Paint()..color = Color(info.argb));
       }
+    }
+  }
+
+  Path _buildBezierScreenPath(
+    List<BezierAnchor> anchors, {
+    required bool closed,
+  }) {
+    final path = Path();
+    if (anchors.isEmpty) return path;
+    final start =
+        viewport.designMmToScreen(anchors.first.position.x, anchors.first.position.y);
+    path.moveTo(start.dx, start.dy);
+    final segCount = closed ? anchors.length : anchors.length - 1;
+    for (var i = 0; i < segCount; i++) {
+      final a = anchors[i];
+      final b = anchors[(i + 1) % anchors.length];
+      final c1 = a.outHandle ?? a.position;
+      final c2 = b.inHandle ?? b.position;
+      final s1 = viewport.designMmToScreen(c1.x, c1.y);
+      final s2 = viewport.designMmToScreen(c2.x, c2.y);
+      final s3 = viewport.designMmToScreen(b.position.x, b.position.y);
+      path.cubicTo(s1.dx, s1.dy, s2.dx, s2.dy, s3.dx, s3.dy);
+    }
+    if (closed) {
+      path.close();
+    }
+    return path;
+  }
+
+  void _paintBezierHandles(
+    Canvas canvas,
+    List<BezierAnchor> anchors, {
+    required String? objectId,
+    required bool drawAnchors,
+  }) {
+    final handleLine = Paint()
+      ..color = const Color(0xBB0891B2)
+      ..strokeWidth = 1.2
+      ..style = PaintingStyle.stroke;
+    final handleFill = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final handleStroke = Paint()
+      ..color = const Color(0xFF0D9488)
+      ..strokeWidth = 1.5
+      ..style = PaintingStyle.stroke;
+    final activeHandleFill = Paint()
+      ..color = const Color(0xFF14B8A6)
+      ..style = PaintingStyle.fill;
+    final anchorFill = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+    final anchorStroke = Paint()
+      ..color = const Color(0xFF0F766E)
+      ..strokeWidth = 1.6
+      ..style = PaintingStyle.stroke;
+    final selectedAnchorFill = Paint()
+      ..color = const Color(0xFFF59E0B)
+      ..style = PaintingStyle.fill;
+
+    for (var i = 0; i < anchors.length; i++) {
+      final a = anchors[i];
+      final pPos = viewport.designMmToScreen(a.position.x, a.position.y);
+
+      if (a.inHandle != null) {
+        final hIn = viewport.designMmToScreen(a.inHandle!.x, a.inHandle!.y);
+        canvas.drawLine(pPos, hIn, handleLine);
+        final ref = objectId == null
+            ? null
+            : NodeHandleRef(
+                objectId: objectId,
+                target: NodeHandleTarget.bezierInHandle,
+                pointIndex: i,
+              );
+        final isSel = ref != null &&
+            (selectedNodeHandle == ref || activeNodeHandle == ref);
+        canvas.drawCircle(hIn, isSel ? 5.0 : 4.0, isSel ? activeHandleFill : handleFill);
+        canvas.drawCircle(hIn, isSel ? 5.0 : 4.0, handleStroke);
+      }
+
+      if (a.outHandle != null) {
+        final hOut = viewport.designMmToScreen(a.outHandle!.x, a.outHandle!.y);
+        canvas.drawLine(pPos, hOut, handleLine);
+        final ref = objectId == null
+            ? null
+            : NodeHandleRef(
+                objectId: objectId,
+                target: NodeHandleTarget.bezierOutHandle,
+                pointIndex: i,
+              );
+        final isSel = ref != null &&
+            (selectedNodeHandle == ref || activeNodeHandle == ref);
+        canvas.drawCircle(hOut, isSel ? 5.0 : 4.0, isSel ? activeHandleFill : handleFill);
+        canvas.drawCircle(hOut, isSel ? 5.0 : 4.0, handleStroke);
+      }
+
+      if (drawAnchors) {
+        final ref = objectId == null
+            ? null
+            : NodeHandleRef(
+                objectId: objectId,
+                target: NodeHandleTarget.bezierAnchor,
+                pointIndex: i,
+              );
+        final isSel = ref != null && selectedNodeHandle == ref;
+        final isAct = ref != null && activeNodeHandle == ref;
+        final sz = isSel ? 9.5 : (isAct ? 8.5 : 7.0);
+        final rect = Rect.fromCenter(center: pPos, width: sz, height: sz);
+        canvas.drawRect(
+          rect,
+          isSel ? selectedAnchorFill : (isAct ? activeHandleFill : anchorFill),
+        );
+        canvas.drawRect(rect, anchorStroke);
+      }
+    }
+  }
+
+  void _paintBezierDraft(Canvas canvas) {
+    final anchors = bezierDraftAnchors;
+    if (anchors.isEmpty) return;
+
+    final path = _buildBezierScreenPath(anchors, closed: false);
+    if (anchors.length >= 3) {
+      final fillPath = _buildBezierScreenPath(anchors, closed: true);
+      canvas.drawPath(
+        fillPath,
+        Paint()
+          ..color = drawColor.withValues(alpha: 0.16)
+          ..style = PaintingStyle.fill,
+      );
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFF0D9488)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // Live cubic preview from last anchor to hover cursor.
+    if (drawHoverDesignMm != null) {
+      final last = anchors.last;
+      final s0 = viewport.designMmToScreen(last.position.x, last.position.y);
+      final c1 = last.outHandle ?? last.position;
+      final s1 = viewport.designMmToScreen(c1.x, c1.y);
+      final targetMm = hoveringBezierClose
+          ? Offset(anchors.first.position.x, anchors.first.position.y)
+          : drawHoverDesignMm!;
+      final s3 = viewport.designMmToScreen(targetMm.dx, targetMm.dy);
+      final s2 = (hoveringBezierClose && anchors.first.inHandle != null)
+          ? viewport.designMmToScreen(
+              anchors.first.inHandle!.x,
+              anchors.first.inHandle!.y,
+            )
+          : s3;
+      final preview = Path()
+        ..moveTo(s0.dx, s0.dy)
+        ..cubicTo(s1.dx, s1.dy, s2.dx, s2.dy, s3.dx, s3.dy);
+      canvas.drawPath(
+        preview,
+        Paint()
+          ..color = const Color(0xAA0D9488)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+    }
+
+    _paintBezierHandles(canvas, anchors, objectId: null, drawAnchors: true);
+
+    // Snap-ring close indicator around first anchor when hovering to close.
+    if (hoveringBezierClose && anchors.length >= 2) {
+      final firstPx = viewport.designMmToScreen(
+        anchors.first.position.x,
+        anchors.first.position.y,
+      );
+      canvas.drawCircle(
+        firstPx,
+        10.0,
+        Paint()
+          ..color = const Color(0x3314B8A6)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        firstPx,
+        10.0,
+        Paint()
+          ..color = const Color(0xFF0D9488)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
     }
   }
 
@@ -3193,7 +4184,11 @@ class _StudioCanvasPainter extends CustomPainter {
         oldDelegate.hoopOverflow != hoopOverflow ||
         oldDelegate.lightFabric != lightFabric ||
         oldDelegate.showGrid != showGrid ||
+        oldDelegate.gridSpacingMm != gridSpacingMm ||
+        !listEquals(oldDelegate.smartGuides, smartGuides) ||
+        oldDelegate.snapIndicatorDesignMm != snapIndicatorDesignMm ||
         oldDelegate.showHoop != showHoop ||
+        oldDelegate.isVectorMode != isVectorMode ||
         oldDelegate.showVectors != showVectors ||
         oldDelegate.showNodes != showNodes ||
         oldDelegate.selectedNodeHandle != selectedNodeHandle ||
@@ -3204,6 +4199,9 @@ class _StudioCanvasPainter extends CustomPainter {
         oldDelegate.eraserRadiusPx != eraserRadiusPx ||
         oldDelegate.activeDrawTool != activeDrawTool ||
         !listEquals(oldDelegate.draftPoints, draftPoints) ||
+        !listEquals(oldDelegate.bezierDraftAnchors, bezierDraftAnchors) ||
+        oldDelegate.hoveringBezierClose != hoveringBezierClose ||
+        !mapEquals(oldDelegate.selectedBezierPaths, selectedBezierPaths) ||
         oldDelegate.drawHoverDesignMm != drawHoverDesignMm ||
         oldDelegate.drawColor != drawColor ||
         oldDelegate.drawSatinWidthMm != drawSatinWidthMm ||

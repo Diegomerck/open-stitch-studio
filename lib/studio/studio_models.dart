@@ -4,11 +4,13 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+import '../exporters/brother_palette.dart';
 import '../models/machine_preset.dart';
 import '../src/rust/model/element.dart';
 import '../src/rust/model/geometry.dart';
 import '../src/rust/model/stitch_plan.dart';
 import '../src/rust/trace/vtracer_engine.dart';
+import 'bezier_path.dart';
 
 /// Supported machine-stitch binary and vector export formats.
 enum EmbroideryExportFormat {
@@ -32,8 +34,21 @@ enum EmbroideryExportFormat {
       };
 }
 
+/// Thrown when an `.ostitch` project file declares a schema version newer
+/// than this build supports (or invalid/missing).
+class UnsupportedProjectVersionException extends FormatException {
+  const UnsupportedProjectVersionException({
+    required this.foundVersion,
+    required this.maxSupportedVersion,
+    required String message,
+  }) : super(message);
+
+  final int? foundVersion;
+  final int maxSupportedVersion;
+}
+
 /// Current `.ostitch` JSON project schema version.
-const int ostitchSchemaVersion = 1;
+const int ostitchSchemaVersion = 2;
 
 /// Canonical format identifier stored inside `.ostitch` JSON project files.
 const String ostitchFormatId = 'open-stitch-studio';
@@ -115,8 +130,10 @@ class StudioProjectDocument {
     if (rawVersion is! int ||
         rawVersion < 1 ||
         rawVersion > ostitchSchemaVersion) {
-      throw FormatException(
-        'Unsupported .ostitch schema version: $rawVersion',
+      throw UnsupportedProjectVersionException(
+        foundVersion: rawVersion is int ? rawVersion : null,
+        maxSupportedVersion: ostitchSchemaVersion,
+        message: 'Unsupported .ostitch schema version: $rawVersion',
       );
     }
 
@@ -433,6 +450,11 @@ Map<String, dynamic> _studioItemToJson(StudioItem item) {
     'excluded': item.excluded,
     'locked': item.locked,
     if (item.groupId != null) 'groupId': item.groupId,
+    if (item.bezierPath != null) 'bezierPath': item.bezierPath!.toJson(),
+    'hasFill': item.hasFill,
+    if (item.strokeColorIndex != null)
+      'strokeColorIndex': item.strokeColorIndex,
+    'strokeWidthMm': item.strokeWidthMm,
     'isDarkOutline': o.isDarkOutline,
     'stitchType': o.stitchType.name,
     'polygons': o.polygons.map(_polygonToJson).toList(growable: false),
@@ -446,6 +468,15 @@ StudioItem _studioItemFromJson(Map<String, dynamic> json) {
   final polygons = rawPolys is List
       ? rawPolys.map(_polygonFromJson).toList(growable: false)
       : const <Polygon2D>[];
+
+  final hasFill = _readBool(json['hasFill'], true);
+  final rawStrokeIdx = json['strokeColorIndex'];
+  final strokeColorIndex = rawStrokeIdx is int
+      ? rawStrokeIdx.clamp(1, 64)
+      : (rawStrokeIdx is num && rawStrokeIdx.isFinite
+          ? rawStrokeIdx.round().clamp(1, 64)
+          : null);
+  final strokeWidthMm = _readDouble(json['strokeWidthMm'], 0.0).clamp(0.0, 20.0);
 
   final obj = StudioObject(
     id: json['id'] is String ? json['id'] as String : 'obj',
@@ -466,6 +497,9 @@ StudioItem _studioItemFromJson(Map<String, dynamic> json) {
     polygons: polygons,
     satinRails: _satinRailsFromJson(json['satinRails']),
     params: _stitchParamsFromJson(json['params']),
+    hasFill: hasFill,
+    strokeColorIndex: strokeColorIndex,
+    strokeWidthMm: strokeWidthMm,
   );
 
   return StudioItem(
@@ -473,6 +507,12 @@ StudioItem _studioItemFromJson(Map<String, dynamic> json) {
     excluded: _readBool(json['excluded'], false),
     locked: _readBool(json['locked'], false),
     groupId: json['groupId'] is String ? json['groupId'] as String : null,
+    bezierPath: json['bezierPath'] is Map<String, dynamic>
+        ? StudioBezierPath.fromJson(json['bezierPath'] as Map<String, dynamic>)
+        : null,
+    hasFill: hasFill,
+    strokeColorIndex: strokeColorIndex,
+    strokeWidthMm: strokeWidthMm,
   );
 }
 
@@ -499,6 +539,7 @@ enum StudioTool {
   nodeEdit,
   boxSelect,
   eraser,
+  drawBezier,
   drawRect,
   drawEllipse,
   drawPolygon,
@@ -604,20 +645,29 @@ List<Point2D> buildVectorPrimitiveRing({
 }
 
 /// Wrapper around a Rust [StudioObject] storing studio-only UI state
-/// (`excluded` for soft-delete/restore, `locked` to prevent edits, and
-/// optional `groupId` for Vector mode grouping).
+/// (`excluded` for soft-delete/restore, `locked` to prevent edits, optional
+/// `groupId` for Vector mode grouping, optional [bezierPath] metadata, and
+/// independent Vector-mode appearance properties).
 class StudioItem {
   const StudioItem({
     required this.baseObject,
     this.excluded = false,
     this.locked = false,
     this.groupId,
+    this.bezierPath,
+    this.hasFill = true,
+    this.strokeColorIndex,
+    this.strokeWidthMm = 0.0,
   });
 
   final StudioObject baseObject;
   final bool excluded;
   final bool locked;
   final String? groupId;
+  final StudioBezierPath? bezierPath;
+  final bool hasFill;
+  final int? strokeColorIndex;
+  final double strokeWidthMm;
 
   String get id => baseObject.id;
   bool get visible => baseObject.visible;
@@ -629,18 +679,35 @@ class StudioItem {
   int get colorB => baseObject.colorB;
   int get argb =>
       0xFF000000 | ((colorR & 0xFF) << 16) | ((colorG & 0xFF) << 8) | (colorB & 0xFF);
+  bool get hasStroke => strokeColorIndex != null && strokeWidthMm > 0.0;
+  BrotherThreadColor? get strokeColor => strokeColorIndex == null
+      ? null
+      : BrotherPalette.byIndex(strokeColorIndex!);
+  int? get strokeArgb => strokeColor?.argb;
 
   StudioItem copyWith({
     StudioObject? baseObject,
     bool? excluded,
     bool? locked,
     Object? groupId = _unset,
+    Object? bezierPath = _unset,
+    bool? hasFill,
+    Object? strokeColorIndex = _unset,
+    double? strokeWidthMm,
   }) {
     return StudioItem(
       baseObject: baseObject ?? this.baseObject,
       excluded: excluded ?? this.excluded,
       locked: locked ?? this.locked,
       groupId: identical(groupId, _unset) ? this.groupId : groupId as String?,
+      bezierPath: identical(bezierPath, _unset)
+          ? this.bezierPath
+          : bezierPath as StudioBezierPath?,
+      hasFill: hasFill ?? this.hasFill,
+      strokeColorIndex: identical(strokeColorIndex, _unset)
+          ? this.strokeColorIndex
+          : strokeColorIndex as int?,
+      strokeWidthMm: strokeWidthMm ?? this.strokeWidthMm,
     );
   }
 }
@@ -839,6 +906,9 @@ StudioObject copyStudioObject(
   List<Polygon2D>? polygons,
   Object? satinRails = _unset,
   StitchParams? params,
+  bool? hasFill,
+  Object? strokeColorIndex = _unset,
+  double? strokeWidthMm,
 }) {
   return StudioObject(
     id: id ?? base.id,
@@ -855,6 +925,11 @@ StudioObject copyStudioObject(
         ? base.satinRails
         : satinRails as SatinRails?,
     params: params ?? base.params,
+    hasFill: hasFill ?? base.hasFill,
+    strokeColorIndex: identical(strokeColorIndex, _unset)
+        ? base.strokeColorIndex
+        : strokeColorIndex as int?,
+    strokeWidthMm: strokeWidthMm ?? base.strokeWidthMm,
   );
 }
 
@@ -887,6 +962,9 @@ List<StudioObject> studioObjectsFromVectorDocument(
       stitchType: stitchType,
       polygons: shape.polygons,
       params: params,
+      hasFill: shape.strokeWidthMm == null,
+      strokeColorIndex: shape.strokeWidthMm == null ? null : shape.brotherIndex,
+      strokeWidthMm: shape.strokeWidthMm ?? 0.0,
     );
   });
 }
@@ -1038,12 +1116,16 @@ Point2D inverseTransformPoint(
   );
 }
 
-/// Which ring or rail a draggable node-edit vertex belongs to.
+/// Which ring, rail, or Bézier control point a draggable node-edit handle
+/// belongs to.
 enum NodeHandleTarget {
   outer,
   hole,
   railA,
   railB,
+  bezierAnchor,
+  bezierInHandle,
+  bezierOutHandle,
 }
 
 /// Stable identifier for a draggable vertex shown in Node Edit mode (`N`).

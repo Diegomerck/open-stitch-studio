@@ -877,6 +877,17 @@ impl SseDecode for Option<u32> {
     }
 }
 
+impl SseDecode for Option<u8> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<u8>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for crate::model::geometry::Point2D {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1129,6 +1140,9 @@ impl SseDecode for crate::model::element::StudioObject {
         let mut var_satinRails =
             <Option<crate::model::element::SatinRails>>::sse_decode(deserializer);
         let mut var_params = <crate::model::element::StitchParams>::sse_decode(deserializer);
+        let mut var_hasFill = <bool>::sse_decode(deserializer);
+        let mut var_strokeColorIndex = <Option<u8>>::sse_decode(deserializer);
+        let mut var_strokeWidthMm = <f64>::sse_decode(deserializer);
         return crate::model::element::StudioObject {
             id: var_id,
             brother_index: var_brotherIndex,
@@ -1142,6 +1156,9 @@ impl SseDecode for crate::model::element::StudioObject {
             polygons: var_polygons,
             satin_rails: var_satinRails,
             params: var_params,
+            has_fill: var_hasFill,
+            stroke_color_index: var_strokeColorIndex,
+            stroke_width_mm: var_strokeWidthMm,
         };
     }
 }
@@ -1792,6 +1809,9 @@ impl flutter_rust_bridge::IntoDart for crate::model::element::StudioObject {
             self.polygons.into_into_dart().into_dart(),
             self.satin_rails.into_into_dart().into_dart(),
             self.params.into_into_dart().into_dart(),
+            self.has_fill.into_into_dart().into_dart(),
+            self.stroke_color_index.into_into_dart().into_dart(),
+            self.stroke_width_mm.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -2218,6 +2238,16 @@ impl SseEncode for Option<u32> {
     }
 }
 
+impl SseEncode for Option<u8> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <u8>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for crate::model::geometry::Point2D {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2410,6 +2440,9 @@ impl SseEncode for crate::model::element::StudioObject {
         <Vec<crate::model::geometry::Polygon2D>>::sse_encode(self.polygons, serializer);
         <Option<crate::model::element::SatinRails>>::sse_encode(self.satin_rails, serializer);
         <crate::model::element::StitchParams>::sse_encode(self.params, serializer);
+        <bool>::sse_encode(self.has_fill, serializer);
+        <Option<u8>>::sse_encode(self.stroke_color_index, serializer);
+        <f64>::sse_encode(self.stroke_width_mm, serializer);
     }
 }
 

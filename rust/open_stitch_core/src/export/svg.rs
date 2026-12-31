@@ -130,7 +130,16 @@ pub fn export_svg(objects: &[StudioObject], label: &str) -> Result<String> {
     let _ = writeln!(svg, "  <title>{}</title>", xml_escape(safe_label));
 
     for obj in visible {
-        let hex = format!("#{:02X}{:02X}{:02X}", obj.color_r, obj.color_g, obj.color_b);
+        let fill_hex = format!("#{:02X}{:02X}{:02X}", obj.color_r, obj.color_g, obj.color_b);
+        let has_vector_stroke = obj.stroke_color_index.is_some() && obj.stroke_width_mm > 0.0;
+        let stroke_hex = obj.stroke_color_index.map(|idx| {
+            let c = crate::model::palette::by_index(idx);
+            format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)
+        });
+        let stroke_data_attr = obj
+            .stroke_color_index
+            .map(|idx| format!(" data-stroke-brother-index=\"{idx}\""))
+            .unwrap_or_default();
         let id = xml_escape(&obj.id);
         let brother_name = xml_escape(&obj.brother_name);
         let st_slug = stitch_type_slug(obj.stitch_type);
@@ -156,9 +165,15 @@ pub fn export_svg(objects: &[StudioObject], label: &str) -> Result<String> {
                     }
                 }
                 if !d.is_empty() {
+                    let s_hex = stroke_hex.as_deref().unwrap_or(&fill_hex);
+                    let s_w = if has_vector_stroke {
+                        obj.stroke_width_mm
+                    } else {
+                        0.4
+                    };
                     let _ = writeln!(
                         svg,
-                        "  <path id=\"{id}\" d=\"{d}\" fill=\"none\" stroke=\"{hex}\" stroke-width=\"0.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" data-brother-index=\"{}\" data-brother-name=\"{brother_name}\" data-stitch-type=\"{st_slug}\"/>",
+                        "  <path id=\"{id}\" d=\"{d}\" fill=\"none\" stroke=\"{s_hex}\" stroke-width=\"{s_w:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\" data-brother-index=\"{}\" data-brother-name=\"{brother_name}\" data-stitch-type=\"{st_slug}\"{stroke_data_attr}/>",
                         obj.brother_index
                     );
                 }
@@ -166,17 +181,20 @@ pub fn export_svg(objects: &[StudioObject], label: &str) -> Result<String> {
             }
         }
 
-        // Group closed fill polygons into one compound path per object when
-        // possible, and emit open paths as strokes.
-        let mut fill_d = String::new();
+        // Group closed polygons into one compound path per object, and emit
+        // open paths as strokes.
+        let mut closed_d = String::new();
         let mut stroke_d = String::new();
 
         for poly in &obj.polygons {
             let is_open = poly.area_mm2 < 0.0 || poly.outer.len() < 3;
-            let force_stroke =
-                is_open || obj.stitch_type == StitchType::RunningStitch || obj.stitch_type == StitchType::SatinColumn;
+            let force_open_stroke = is_open
+                || (!has_vector_stroke
+                    && obj.has_fill
+                    && (obj.stitch_type == StitchType::RunningStitch
+                        || obj.stitch_type == StitchType::SatinColumn));
 
-            if force_stroke {
+            if force_open_stroke {
                 if poly.outer.len() >= 2 {
                     if !stroke_d.is_empty() {
                         stroke_d.push(' ');
@@ -184,41 +202,74 @@ pub fn export_svg(objects: &[StudioObject], label: &str) -> Result<String> {
                     append_ring_path_data(&mut stroke_d, &poly.outer, min_x, min_y, !is_open);
                 }
             } else {
-                if !fill_d.is_empty() {
-                    fill_d.push(' ');
+                if !closed_d.is_empty() {
+                    closed_d.push(' ');
                 }
-                append_ring_path_data(&mut fill_d, &poly.outer, min_x, min_y, true);
+                append_ring_path_data(&mut closed_d, &poly.outer, min_x, min_y, true);
                 for hole in &poly.holes {
                     if hole.points.len() >= 3 {
-                        fill_d.push(' ');
-                        append_ring_path_data(&mut fill_d, &hole.points, min_x, min_y, true);
+                        closed_d.push(' ');
+                        append_ring_path_data(&mut closed_d, &hole.points, min_x, min_y, true);
                     }
                 }
             }
         }
 
-        if !fill_d.is_empty() {
-            let stroke_attr = if obj.stitch_type == StitchType::TatamiWithOutline {
-                format!("stroke=\"{hex}\" stroke-width=\"0.3\"")
+        if !closed_d.is_empty() {
+            let (fill_attr, stroke_attr) = if obj.has_fill && has_vector_stroke {
+                let s_hex = stroke_hex.as_deref().unwrap_or(&fill_hex);
+                (
+                    format!("fill=\"{fill_hex}\" fill-rule=\"evenodd\""),
+                    format!(
+                        "stroke=\"{s_hex}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{stroke_data_attr}",
+                        obj.stroke_width_mm
+                    ),
+                )
+            } else if obj.has_fill {
+                let stroke_part = if obj.stitch_type == StitchType::TatamiWithOutline {
+                    format!("stroke=\"{fill_hex}\" stroke-width=\"0.3\"")
+                } else {
+                    "stroke=\"none\"".to_string()
+                };
+                (
+                    format!("fill=\"{fill_hex}\" fill-rule=\"evenodd\""),
+                    stroke_part,
+                )
+            } else if has_vector_stroke {
+                let s_hex = stroke_hex.as_deref().unwrap_or(&fill_hex);
+                (
+                    "fill=\"none\"".to_string(),
+                    format!(
+                        "stroke=\"{s_hex}\" stroke-width=\"{:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"{stroke_data_attr}",
+                        obj.stroke_width_mm
+                    ),
+                )
             } else {
-                "stroke=\"none\"".to_string()
+                // Keep geometry visible even if both fill & stroke are turned off.
+                (
+                    "fill=\"none\"".to_string(),
+                    format!("stroke=\"{fill_hex}\" stroke-width=\"0.4\""),
+                )
             };
             let _ = writeln!(
                 svg,
-                "  <path id=\"{id}\" d=\"{fill_d}\" fill=\"{hex}\" fill-rule=\"evenodd\" {stroke_attr} data-brother-index=\"{}\" data-brother-name=\"{brother_name}\" data-stitch-type=\"{st_slug}\"/>",
+                "  <path id=\"{id}\" d=\"{closed_d}\" {fill_attr} {stroke_attr} data-brother-index=\"{}\" data-brother-name=\"{brother_name}\" data-stitch-type=\"{st_slug}\"/>",
                 obj.brother_index
             );
         }
 
         if !stroke_d.is_empty() {
-            let stroke_width = if obj.stitch_type == StitchType::SatinColumn {
+            let s_hex = stroke_hex.as_deref().unwrap_or(&fill_hex);
+            let stroke_width = if has_vector_stroke {
+                obj.stroke_width_mm
+            } else if obj.stitch_type == StitchType::SatinColumn {
                 obj.params.satin_width_mm.max(0.2)
             } else {
                 0.4
             };
             let _ = writeln!(
                 svg,
-                "  <path id=\"{id}\" d=\"{stroke_d}\" fill=\"none\" stroke=\"{hex}\" stroke-width=\"{stroke_width:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\" data-brother-index=\"{}\" data-brother-name=\"{brother_name}\" data-stitch-type=\"{st_slug}\"/>",
+                "  <path id=\"{id}\" d=\"{stroke_d}\" fill=\"none\" stroke=\"{s_hex}\" stroke-width=\"{stroke_width:.2}\" stroke-linecap=\"round\" stroke-linejoin=\"round\" data-brother-index=\"{}\" data-brother-name=\"{brother_name}\" data-stitch-type=\"{st_slug}\"{stroke_data_attr}/>",
                 obj.brother_index
             );
         }
@@ -249,7 +300,52 @@ mod tests {
             polygons: polys,
             satin_rails: None,
             params: StitchParams::default(),
+            has_fill: true,
+            stroke_color_index: None,
+            stroke_width_mm: 0.0,
         }
+    }
+
+    #[test]
+    fn export_svg_supports_fill_only_stroke_only_and_fill_plus_stroke() {
+        let rect = Polygon2D {
+            outer: vec![
+                Point2D::new(0.0, 0.0),
+                Point2D::new(20.0, 0.0),
+                Point2D::new(20.0, 20.0),
+                Point2D::new(0.0, 20.0),
+            ],
+            holes: Vec::new(),
+            area_mm2: 400.0,
+        };
+
+        let fill_only = make_obj("fill_only", StitchType::TatamiFill, vec![rect.clone()]);
+
+        let mut stroke_only = make_obj("stroke_only", StitchType::TatamiFill, vec![rect.clone()]);
+        stroke_only.has_fill = false;
+        stroke_only.stroke_color_index = Some(20); // Black #000000
+        stroke_only.stroke_width_mm = 1.25;
+
+        let mut fill_and_stroke = make_obj("fill_and_stroke", StitchType::TatamiFill, vec![rect]);
+        fill_and_stroke.has_fill = true;
+        fill_and_stroke.stroke_color_index = Some(5); // Red #ED171F
+        fill_and_stroke.stroke_width_mm = 0.80;
+
+        let svg = export_svg(&[fill_only, stroke_only, fill_and_stroke], "APPEARANCE")
+            .expect("svg export should succeed");
+
+        assert!(svg.contains("id=\"fill_only\""));
+        assert!(svg.contains("fill=\"#FFD911\" fill-rule=\"evenodd\" stroke=\"none\""));
+
+        assert!(svg.contains("id=\"stroke_only\""));
+        assert!(svg.contains("fill=\"none\" stroke=\"#000000\" stroke-width=\"1.25\""));
+
+        assert!(svg.contains("id=\"fill_and_stroke\""));
+        assert!(svg.contains("fill=\"#FFD911\" fill-rule=\"evenodd\" stroke=\"#ED171F\" stroke-width=\"0.80\""));
+
+        let doc = import_svg(&svg, 20.0).expect("exported svg should re-import cleanly");
+        // fill_only (1 fill) + stroke_only (1 stroke) + fill_and_stroke (1 fill + 1 stroke) = 4 shapes.
+        assert_eq!(doc.shapes.len(), 4);
     }
 
     #[test]

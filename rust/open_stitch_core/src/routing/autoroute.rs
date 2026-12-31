@@ -146,6 +146,9 @@ pub fn objects_from_document(doc: &VectorDocument, defaults: &StitchParams) -> V
                 polygons: shape.polygons.clone(),
                 satin_rails: None,
                 params,
+                has_fill: shape.stroke_width_mm.is_none(),
+                stroke_color_index: shape.stroke_width_mm.map(|_| shape.brother_index),
+                stroke_width_mm: shape.stroke_width_mm.unwrap_or(0.0),
             }
         })
         .collect()

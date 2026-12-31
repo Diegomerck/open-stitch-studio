@@ -195,6 +195,8 @@ void main() {
         stitchType: StitchType.tatamiFill,
         polygons: [sq],
         params: defaults,
+        hasFill: true,
+        strokeWidthMm: 0.0,
       );
       final satinObj = StudioObject(
         id: 'satin_1',
@@ -218,6 +220,9 @@ void main() {
           reverseMode: ReverseRailsMode.automatic,
         ),
         params: defaults,
+        hasFill: false,
+        strokeColorIndex: 20,
+        strokeWidthMm: 1.0,
       );
 
       final order = autorouteObjectOrder(objects: [tatamiObj, satinObj]);
@@ -420,6 +425,8 @@ void main() {
         stitchType: StitchType.tatamiFill,
         polygons: diffRes,
         params: defaults,
+        hasFill: true,
+        strokeWidthMm: 0.0,
       );
       final svg = await exportSvg(objects: [obj], label: 'Phase 7 Test');
       expect(svg, contains('<svg'));

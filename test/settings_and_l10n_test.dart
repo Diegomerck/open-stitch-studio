@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -271,7 +272,7 @@ void main() {
 
         expect(
           find.byTooltip(
-            'Selección por área (B): arrastra un rectángulo para seleccionar múltiples objetos.',
+            'Selección por área (M): arrastra un rectángulo para seleccionar múltiples objetos.',
           ),
           findsOneWidget,
         );
@@ -282,10 +283,10 @@ void main() {
           findsOneWidget,
         );
 
-        // Activate Box Select tool (B) and drag across the hoop.
+        // Activate Box Select tool (M) and drag across the hoop.
         await tester.tap(
           find.byTooltip(
-            'Selección por área (B): arrastra un rectángulo para seleccionar múltiples objetos.',
+            'Selección por área (M): arrastra un rectángulo para seleccionar múltiples objetos.',
           ),
         );
         await tester.pumpAndSettle();

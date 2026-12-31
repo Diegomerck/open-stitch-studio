@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../studio/studio_controller.dart';
@@ -54,10 +55,18 @@ class ToolRail extends StatelessWidget {
                 onTap: () => controller.setActiveTool(StudioTool.nodeEdit),
               ),
               if (isVector) ...[
-                // Vector cleanup tools
+                // Vector cleanup & Pen/Bézier tools
+                _ToolButton(
+                  key: const ValueKey('tool_draw_bezier'),
+                  icon: Icons.draw_outlined,
+                  badge: 'B',
+                  tooltip: s.toolBezierTooltip,
+                  selected: controller.activeTool == StudioTool.drawBezier,
+                  onTap: () => controller.setActiveTool(StudioTool.drawBezier),
+                ),
                 _ToolButton(
                   icon: Icons.select_all_rounded,
-                  badge: 'B',
+                  badge: 'M',
                   tooltip: s.toolBoxSelectTooltip,
                   selected: controller.activeTool == StudioTool.boxSelect,
                   onTap: () => controller.setActiveTool(StudioTool.boxSelect),

@@ -133,6 +133,10 @@ impl Default for StitchParams {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Editable digitizing object consumed by the Rust stitch engine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StudioObject {
@@ -148,6 +152,15 @@ pub struct StudioObject {
     pub polygons: Vec<Polygon2D>,
     pub satin_rails: Option<SatinRails>,
     pub params: StitchParams,
+    /// Independent Vector-mode fill toggle (defaults to `true` for v1 compat).
+    #[serde(default = "default_true")]
+    pub has_fill: bool,
+    /// Independent Vector-mode Brother palette stroke color index (`None` = no stroke).
+    #[serde(default)]
+    pub stroke_color_index: Option<u8>,
+    /// Independent Vector-mode stroke width in millimeters (`0.0` = no stroke).
+    #[serde(default)]
+    pub stroke_width_mm: f64,
 }
 
 /// Machine hoop & stitch-length constraints (defaults to Brother SE600).

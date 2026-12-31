@@ -1,7 +1,9 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/machine_preset.dart';
+import '../studio/snap_engine.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
 import 'app_settings.dart';
@@ -235,6 +237,77 @@ class TopMenuBar extends StatelessWidget {
                   tooltip: s.grid,
                   selected: controller.showGrid,
                   onTap: controller.toggleGrid,
+                ),
+                const SizedBox(width: 3),
+                _ToggleIconPill(
+                  key: const ValueKey('toggle_snap_grid'),
+                  icon: Icons.grid_on_rounded,
+                  tooltip: s.snapGridTooltip,
+                  selected: controller.snapToGrid,
+                  onTap: () {
+                    final next = !settings.snapToGrid;
+                    settings.setSnapToGrid(next);
+                    controller.setSnapToGrid(next);
+                  },
+                ),
+                const SizedBox(width: 3),
+                _ToggleIconPill(
+                  key: const ValueKey('toggle_snap_points'),
+                  icon: Icons.my_location_rounded,
+                  tooltip: s.snapPointsTooltip,
+                  selected: controller.snapToPoints,
+                  onTap: () {
+                    final next = !settings.snapToPoints;
+                    settings.setSnapToPoints(next);
+                    controller.setSnapToPoints(next);
+                  },
+                ),
+                const SizedBox(width: 3),
+                PopupMenuButton<double>(
+                  tooltip: s.gridSpacingTooltip(controller.gridSpacingMm),
+                  onSelected: (mm) {
+                    settings.setGridSpacingMm(mm);
+                    controller.setGridSpacingMm(mm);
+                  },
+                  itemBuilder: (context) => [
+                    for (final mm in supportedGridSpacingsMm)
+                      PopupMenuItem<double>(
+                        value: mm,
+                        child: Row(
+                          children: [
+                            Icon(
+                              (controller.gridSpacingMm - mm).abs() < 1e-4
+                                  ? Icons.check_circle_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: (controller.gridSpacingMm - mm).abs() < 1e-4
+                                  ? cs.primary
+                                  : cs.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 8),
+                            Text('${mm.toInt()} mm'),
+                          ],
+                        ),
+                      ),
+                  ],
+                  child: Container(
+                    height: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainer,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: cs.outlineVariant),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      '${controller.gridSpacingMm.toInt()}mm',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 3),
                 _ToggleIconPill(
@@ -496,6 +569,7 @@ class _BarDivider extends StatelessWidget {
 
 class _ToggleIconPill extends StatelessWidget {
   const _ToggleIconPill({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.selected,

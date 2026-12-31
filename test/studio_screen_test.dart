@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -943,6 +944,8 @@ void main() {
                   ),
                 ],
                 params: customParams,
+                hasFill: true,
+                strokeWidthMm: 0.0,
               ),
               excluded: false,
               locked: true,
@@ -979,6 +982,9 @@ void main() {
                   reverseMode: rust.ReverseRailsMode.second,
                 ),
                 params: defaultStitchParams(),
+                hasFill: false,
+                strokeColorIndex: 20,
+                strokeWidthMm: 1.0,
               ),
               excluded: true,
               locked: false,
@@ -1318,6 +1324,8 @@ void main() {
                   ),
                 ],
                 params: defaultStitchParams(),
+                hasFill: true,
+                strokeWidthMm: 0.0,
               ),
             ),
             StudioItem(
@@ -1345,6 +1353,9 @@ void main() {
                   reverseMode: rust.ReverseRailsMode.automatic,
                 ),
                 params: defaultStitchParams(),
+                hasFill: false,
+                strokeColorIndex: 20,
+                strokeWidthMm: 1.0,
               ),
             ),
           ],
@@ -1736,7 +1747,10 @@ void main() {
         expect(objectVertexCount(denseItem.baseObject), 64);
         studioCtrl.selectObject(denseItem.id);
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('simplify_path_button')));
+        final simplifyBtn = find.byKey(const ValueKey('simplify_path_button'));
+        await tester.ensureVisible(simplifyBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(simplifyBtn);
         await tester.pumpAndSettle();
         expect(engine.simplifyCalls, greaterThanOrEqualTo(1));
         final afterNodes = objectVertexCount(studioCtrl.activeItems.last.baseObject);

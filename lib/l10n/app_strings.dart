@@ -521,6 +521,15 @@ class AppStrings {
   String projectOpenFailed(Object e) => isEs
       ? 'Error al abrir el proyecto: $e'
       : 'Failed to open project: $e';
+  String startupFileNotFound(String name) => isEs
+      ? 'No se encontró el archivo de proyecto: $name'
+      : 'Project file not found: $name';
+  String startupProjectCorrupt(String name) => isEs
+      ? 'El archivo de proyecto está dañado o no es un JSON válido: $name'
+      : 'Project file is corrupt or invalid JSON: $name';
+  String startupProjectUnsupportedVersion(int? found, int maxSupported) => isEs
+      ? 'Versión de esquema .ostitch no compatible (${found ?? 'desconocida'}). Máxima soportada: v$maxSupported.'
+      : 'Unsupported .ostitch schema version (${found ?? 'unknown'}). Maximum supported: v$maxSupported.';
   String get trueView => 'TrueView';
   String get trueViewTooltip => isEs
       ? 'TrueView: simula hilo 3D con brillo y sombra; desactiva para ver líneas planas.'
@@ -557,10 +566,21 @@ class AppStrings {
       ? 'Editar nodos (N): selecciona una figura y arrastra sus vértices o rieles para regenerar puntadas al instante.'
       : 'Node Edit (N): select a shape and drag its vertices or rails to regenerate stitches live.';
   String get toolBoxSelect =>
-      isEs ? 'Selección por área (B)' : 'Box Select (B)';
+      isEs ? 'Selección por área (M)' : 'Box Select (M)';
   String get toolBoxSelectTooltip => isEs
-      ? 'Selección por área (B): arrastra un rectángulo para seleccionar múltiples objetos.'
-      : 'Box Select (B): drag a rectangle to select multiple objects.';
+      ? 'Selección por área (M): arrastra un rectángulo para seleccionar múltiples objetos.'
+      : 'Box Select (M): drag a rectangle to select multiple objects.';
+  String get toolBezierTooltip => isEs
+      ? 'Pluma / Curvas Bézier (B): clic para esquina, clic y arrastra para curva suave (Alt rompe simetría).'
+      : 'Pen / Bézier Curves (B): click for corner, click-drag for smooth curve (Alt breaks symmetry).';
+  String bezierDraftHint(int count) => isEs
+      ? 'Pluma ($count nodos) · Arrastra para curva · Clic en inicio cierra · Enter termina · Retroceso deshace · Esc cancela'
+      : 'Pen ($count anchors) · Drag for curve · Click start to close · Enter finish · Backspace undo · Esc cancel';
+  String get bezierCloseFill => isEs ? 'Cerrar' : 'Close';
+  String get bezierFinishOpen => isEs ? 'Abierto' : 'Open';
+  String get bezierNodeCorner => isEs ? 'Esquina' : 'Corner';
+  String get bezierNodeSmooth => isEs ? 'Suave' : 'Smooth';
+  String get bezierNodeSymmetric => isEs ? 'Simétrico' : 'Symmetric';
   String get toolEraser =>
       isEs ? 'Borrador (E)' : 'Eraser (E)';
   String get toolEraserTooltip => isEs
@@ -891,4 +911,154 @@ class AppStrings {
   String get simplifyNoChangeMessage => isEs
       ? 'Sin nodos eliminables con esta tolerancia.'
       : 'No nodes removed at this tolerance.';
+
+  // =========================================================================
+  // Phase 8 Milestone B: Classic Desktop Menu Bar, Shortcuts & About
+  // =========================================================================
+
+  String get menuFile => isEs ? 'Archivo' : 'File';
+  String get menuEdit => isEs ? 'Editar' : 'Edit';
+  String get menuView => isEs ? 'Ver' : 'View';
+  String get menuObject => isEs ? 'Objeto' : 'Object';
+  String get menuStitch => isEs ? 'Bordado' : 'Stitch';
+  String get menuWindow => isEs ? 'Ventana' : 'Window';
+  String get menuHelp => isEs ? 'Ayuda' : 'Help';
+
+  // File menu
+  String get menuNewProject => isEs ? 'Nuevo proyecto' : 'New Project';
+  String get menuOpenProject => isEs ? 'Abrir (.ostitch)...' : 'Open (.ostitch)...';
+  String get menuSaveProject => isEs ? 'Guardar' : 'Save';
+  String get menuSaveProjectAs => isEs ? 'Guardar como...' : 'Save As...';
+  String get menuImportPngSvg => isEs ? 'Importar (PNG/SVG)...' : 'Import (PNG/SVG)...';
+  String get menuExportSubmenu => isEs ? 'Exportar' : 'Export';
+  String get menuSettings => isEs ? 'Configuración...' : 'Settings...';
+  String get menuExit => isEs ? 'Salir' : 'Exit';
+
+  // Edit menu
+  String get menuUndo => isEs ? 'Deshacer' : 'Undo';
+  String get menuRedo => isEs ? 'Rehacer' : 'Redo';
+  String get menuDuplicate => isEs ? 'Duplicar' : 'Duplicate';
+  String get menuSelectAll => isEs ? 'Seleccionar todo' : 'Select All';
+  String get menuDelete => isEs ? 'Eliminar' : 'Delete';
+  String get menuClearSelection => isEs ? 'Limpiar selección' : 'Clear Selection';
+
+  // View menu
+  String get menuZoomIn => isEs ? 'Acercar' : 'Zoom In';
+  String get menuZoomOut => isEs ? 'Alejar' : 'Zoom Out';
+  String get menuFitHoop => isEs ? 'Ajustar bastidor' : 'Fit Hoop';
+  String get menuToggleGrid => isEs ? 'Cuadrícula' : 'Grid';
+  String get menuToggleRulers => isEs ? 'Reglas' : 'Rulers';
+  String get menuToggleTrueView => 'TrueView';
+  String get menuToggleNeedleDrops => isEs ? 'Pinchazos de aguja' : 'Needle Drops';
+  String get menuToggleJumps => isEs ? 'Saltos / Cortes' : 'Jumps / Trims';
+  String get menuToggleVectors => isEs ? 'Contornos vectoriales' : 'Vector Outlines';
+  String get menuToggleSimulator => isEs ? 'Simulador de bordado' : 'Stitch Simulator';
+
+  // Object / Path menu
+  String get menuGroup => isEs ? 'Agrupar' : 'Group';
+  String get menuUngroup => isEs ? 'Desagrupar' : 'Ungroup';
+  String get menuFlipH => isEs ? 'Voltear horizontalmente' : 'Flip Horizontal';
+  String get menuFlipV => isEs ? 'Voltear verticalmente' : 'Flip Vertical';
+  String get menuAlignSubmenu => isEs ? 'Alinear' : 'Align';
+  String get menuAlignLeft => isEs ? 'Izquierda' : 'Left';
+  String get menuAlignCenterH => isEs ? 'Centro horizontal' : 'Center';
+  String get menuAlignRight => isEs ? 'Derecha' : 'Right';
+  String get menuAlignTop => isEs ? 'Arriba' : 'Top';
+  String get menuAlignMiddleV => isEs ? 'Centro vertical' : 'Middle';
+  String get menuAlignBottom => isEs ? 'Abajo' : 'Bottom';
+  String get menuBooleanOpsSubmenu =>
+      isEs ? 'Operaciones booleanas' : 'Boolean Operations';
+  String get menuSimplifyPath => isEs ? 'Simplificar trazado' : 'Simplify Path';
+
+  // Stitch menu
+  String get menuAutoroute =>
+      isEs ? 'Auto-secuencia (MST)' : 'Auto-Sequence (MST)';
+  String get menuSwitchVectorMode =>
+      isEs ? 'Modo Vector' : 'Vector Mode';
+  String get menuSwitchStitchMode =>
+      isEs ? 'Modo Bordado' : 'Stitch Mode';
+  String get menuQuickAnglesSubmenu =>
+      isEs ? 'Ángulos rápidos' : 'Quick Angle Presets';
+
+  // Window menu
+  String get menuSequencePanel =>
+      isEs ? 'Panel de secuencia' : 'Sequence Panel';
+  String get menuPropertiesPanel =>
+      isEs ? 'Panel de propiedades' : 'Properties Panel';
+  String get menuResetLayout =>
+      isEs ? 'Restablecer diseño' : 'Reset Workspace Layout';
+
+  // Help menu & dialogs
+  String get menuKeyboardShortcuts =>
+      isEs ? 'Atajos de teclado' : 'Keyboard Shortcuts';
+  String get menuAbout =>
+      isEs ? 'Acerca de Open Stitch Studio' : 'About Open Stitch Studio';
+  String get closeButton => isEs ? 'Cerrar' : 'Close';
+
+  String get shortcutsDialogTitle =>
+      isEs ? 'Atajos de teclado' : 'Keyboard Shortcuts';
+  String get shortcutsCatFileEdit =>
+      isEs ? 'Archivo y edición' : 'File & Edit';
+  String get shortcutsCatView => isEs ? 'Vista y lienzo' : 'View & Canvas';
+  String get shortcutsCatVectorTools =>
+      isEs ? 'Herramientas Vector' : 'Vector Tools';
+  String get shortcutsCatStitchTools =>
+      isEs ? 'Herramientas Bordado' : 'Stitch Tools';
+  String get shortcutsCatNodeEdit =>
+      isEs ? 'Edición de nodos' : 'Node Edit';
+
+  String get aboutVersionLabel => 'v0.8.0';
+  String get aboutSubtitle => isEs
+      ? 'Estudio de diseño vectorial y digitalizado de bordado 100 % offline.'
+      : '100% offline vector design and embroidery digitizing studio.';
+  String get aboutRustCoreLabel =>
+      isEs ? 'Motor Rust (open_stitch_core)' : 'Rust Core (open_stitch_core)';
+  String aboutRustCoreActive(String version) => isEs
+      ? 'Activo (v$version)'
+      : 'Active (v$version)';
+  String get aboutRustCoreStandby => isEs
+      ? 'Listo bajo demanda'
+      : 'Standby (loads on demand)';
+  String get aboutLicenseLabel =>
+      isEs ? 'Licencia: MIT' : 'License: MIT';
+
+  // =========================================================================
+  // Phase 8 Milestone D: Snapping & Smart Guides
+  // =========================================================================
+
+  String get menuSnapToGrid =>
+      isEs ? 'Ajustar a cuadrícula' : 'Snap to Grid';
+  String get menuSnapToPoints =>
+      isEs ? 'Ajustar a puntos/nodos' : 'Snap to Point/Node';
+  String get menuSmartGuides =>
+      isEs ? 'Guías inteligentes' : 'Smart Guides';
+  String get menuGridSpacing =>
+      isEs ? 'Espaciado de cuadrícula' : 'Grid Spacing';
+  String get snapGridTooltip => isEs
+      ? 'Ajustar a cuadrícula (mantén Alt para omitir temporalmente).'
+      : 'Snap to Grid (hold Alt to temporarily bypass).';
+  String get snapPointsTooltip => isEs
+      ? 'Ajustar a puntos y nodos (mantén Alt para omitir temporalmente).'
+      : 'Snap to Point/Node (hold Alt to temporarily bypass).';
+  String gridSpacingTooltip(double mm) => isEs
+      ? 'Espaciado de cuadrícula: ${mm.toInt()} mm'
+      : 'Grid spacing: ${mm.toInt()} mm';
+
+  // =========================================================================
+  // Phase 8 Milestone E: Live Stroke & Fill Appearance Panel
+  // =========================================================================
+
+  String get appearanceHeader => isEs ? 'Apariencia' : 'Appearance';
+  String get appearanceFillLabel => isEs ? 'Relleno' : 'Fill';
+  String get appearanceStrokeLabel => isEs ? 'Trazo' : 'Stroke';
+  String get appearanceNoneLabel => isEs ? 'Ninguno' : 'None';
+  String get appearanceStrokeWidthLabel =>
+      isEs ? 'Grosor de trazo' : 'Stroke Width';
+  String get appearanceFillColorTooltip =>
+      isEs ? 'Cambiar color de relleno' : 'Change fill color';
+  String get appearanceStrokeColorTooltip =>
+      isEs ? 'Cambiar color de trazo' : 'Change stroke color';
+  String get appearanceNonDestructiveNote => isEs
+      ? 'El estilo de trazo/relleno es solo vectorial y se conserva en .SVG/.ostitch sin alterar las puntadas.'
+      : 'Stroke/fill styling is vector-only and preserved in .SVG/.ostitch without altering stitches.';
 }

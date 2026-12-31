@@ -240,6 +240,15 @@ class StudioObject {
   final SatinRails? satinRails;
   final StitchParams params;
 
+  /// Independent Vector-mode fill toggle (defaults to `true` for v1 compat).
+  final bool hasFill;
+
+  /// Independent Vector-mode Brother palette stroke color index (`None` = no stroke).
+  final int? strokeColorIndex;
+
+  /// Independent Vector-mode stroke width in millimeters (`0.0` = no stroke).
+  final double strokeWidthMm;
+
   const StudioObject({
     required this.id,
     required this.brotherIndex,
@@ -253,6 +262,9 @@ class StudioObject {
     required this.polygons,
     this.satinRails,
     required this.params,
+    required this.hasFill,
+    this.strokeColorIndex,
+    required this.strokeWidthMm,
   });
 
   @override
@@ -268,7 +280,10 @@ class StudioObject {
       stitchType.hashCode ^
       polygons.hashCode ^
       satinRails.hashCode ^
-      params.hashCode;
+      params.hashCode ^
+      hasFill.hashCode ^
+      strokeColorIndex.hashCode ^
+      strokeWidthMm.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -286,5 +301,8 @@ class StudioObject {
           stitchType == other.stitchType &&
           polygons == other.polygons &&
           satinRails == other.satinRails &&
-          params == other.params;
+          params == other.params &&
+          hasFill == other.hasFill &&
+          strokeColorIndex == other.strokeColorIndex &&
+          strokeWidthMm == other.strokeWidthMm;
 }

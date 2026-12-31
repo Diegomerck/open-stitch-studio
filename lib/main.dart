@@ -1,11 +1,14 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'studio/startup_file_loader.dart';
 import 'studio/studio_engine.dart';
 import 'ui/app_settings.dart';
 import 'ui/studio_screen.dart';
 
-void main() {
-  runApp(const OpenStitchStudioApp());
+void main(List<String> args) {
+  final initialProjectPath = extractStartupProjectPath(args);
+  runApp(OpenStitchStudioApp(initialProjectPath: initialProjectPath));
 }
 
 /// Builds the clean, high-contrast Light Mode theme for Open Stitch Studio.
@@ -170,10 +173,14 @@ class OpenStitchStudioApp extends StatefulWidget {
     super.key,
     this.controller,
     this.engine,
+    this.initialProjectPath,
+    this.startupFileReader,
   });
 
   final AppSettingsController? controller;
   final StudioEngine? engine;
+  final String? initialProjectPath;
+  final Future<String> Function(String path)? startupFileReader;
 
   @override
   State<OpenStitchStudioApp> createState() => _OpenStitchStudioAppState();
@@ -214,7 +221,11 @@ class _OpenStitchStudioAppState extends State<OpenStitchStudioApp> {
             theme: buildLightTheme(),
             darkTheme: buildDarkTheme(),
             themeMode: _controller.themeMode,
-            home: StudioScreen(engine: widget.engine),
+            home: StudioScreen(
+              engine: widget.engine,
+              initialProjectPath: widget.initialProjectPath,
+              startupFileReader: widget.startupFileReader,
+            ),
           );
         },
       ),

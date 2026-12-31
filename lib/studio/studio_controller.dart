@@ -12,6 +12,8 @@ import '../src/rust/model/element.dart';
 import '../src/rust/model/geometry.dart';
 import '../src/rust/model/stitch_plan.dart';
 import '../src/rust/trace/vtracer_engine.dart';
+import 'bezier_path.dart';
+import 'snap_engine.dart';
 import 'studio_engine.dart';
 import 'studio_models.dart';
 
@@ -107,8 +109,9 @@ class StudioController extends ChangeNotifier {
   StudioTool _activeTool = StudioTool.select;
   Set<String> _selectedObjectIds = const {};
 
-  // Manual drawing draft (`R`, `S`, `F`) & vector shape primitive options.
+  // Manual drawing draft (`R`, `S`, `F`), Bézier draft (`B`), & vector shape primitive options.
   List<Point2D> _draftPoints = const [];
+  List<BezierAnchor> _bezierDraftAnchors = const [];
   int _manualIdCounter = 0;
   int _groupCounter = 0;
   BrotherThreadColor? _customDrawColor;
@@ -134,7 +137,13 @@ class StudioController extends ChangeNotifier {
   bool _showNeedleDrops = false;
   bool _showJumps = false;
   bool _showGrid = true;
+  bool _showRulers = true;
   bool _showHoop = true;
+  bool _snapToGrid = false;
+  bool _snapToPoints = false;
+  double _gridSpacingMm = 5.0;
+  bool _smartGuidesEnabled = true;
+  bool _isTranslatingObjects = false;
 
   // Status & concurrency control.
   bool _isBusy = false;
@@ -247,6 +256,60 @@ class StudioController extends ChangeNotifier {
       _activeTool == StudioTool.drawEllipse ||
       _activeTool == StudioTool.drawPolygon;
 
+  bool get isBezierTool => _activeTool == StudioTool.drawBezier;
+
+  List<BezierAnchor> get bezierDraftAnchors =>
+      List.unmodifiable(_bezierDraftAnchors);
+
+  bool get isBezierDraft => _bezierDraftAnchors.isNotEmpty;
+
+  bool get canFinishBezierOpen => isBezierTool && _bezierDraftAnchors.length >= 2;
+
+  bool get canCloseBezier =>
+      isBezierTool &&
+      (_bezierDraftAnchors.length >= 3 ||
+          (_bezierDraftAnchors.length == 2 &&
+              _bezierDraftAnchors.any(
+                (a) => a.inHandle != null || a.outHandle != null,
+              )));
+
+  /// Returns the transformed cubic Bézier curve metadata for [objectId] in
+  /// design-mm coordinates, or `null` if the object is not a Bézier shape.
+  StudioBezierPath? transformedBezierPathFor(String objectId) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0) return null;
+    final bp = _items[idx].bezierPath;
+    if (bp == null) return null;
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    return transformBezierPath(
+      bp,
+      centerX: _baseCenterX,
+      centerY: _baseCenterY,
+      scaleX: sx,
+      scaleY: sy,
+      rotationDeg: _rotationDeg,
+    );
+  }
+
+  /// Returns the currently selected Bézier anchor node mode, if any.
+  BezierNodeMode? get selectedBezierNodeMode {
+    final ref = _selectedNodeHandle;
+    if (ref == null) return null;
+    if (ref.target != NodeHandleTarget.bezierAnchor &&
+        ref.target != NodeHandleTarget.bezierInHandle &&
+        ref.target != NodeHandleTarget.bezierOutHandle) {
+      return null;
+    }
+    final idx = _items.indexWhere((i) => i.id == ref.objectId && !i.excluded);
+    if (idx < 0) return null;
+    final bp = _items[idx].bezierPath;
+    if (bp == null || ref.pointIndex < 0 || ref.pointIndex >= bp.anchors.length) {
+      return null;
+    }
+    return bp.anchors[ref.pointIndex].mode;
+  }
+
   int get polygonSides => _polygonSides;
   bool get polygonStarMode => _polygonStarMode;
   double get starInnerRatio => _starInnerRatio;
@@ -280,7 +343,9 @@ class StudioController extends ChangeNotifier {
 
   BrotherThreadColor get activeDrawColor {
     if (_customDrawColor != null) return _customDrawColor!;
-    return (_activeTool == StudioTool.drawTatami || isVectorShapeTool)
+    return (_activeTool == StudioTool.drawTatami ||
+            isVectorShapeTool ||
+            isBezierTool)
         ? BrotherPalette.byIndex(58) // Harvest Gold
         : BrotherPalette.byIndex(20); // Black
   }
@@ -310,7 +375,13 @@ class StudioController extends ChangeNotifier {
   bool get showNeedleDrops => _showNeedleDrops;
   bool get showJumps => _showJumps;
   bool get showGrid => _showGrid;
+  bool get showRulers => _showRulers;
   bool get showHoop => _showHoop;
+  bool get snapToGrid => _snapToGrid;
+  bool get snapToPoints => _snapToPoints;
+  double get gridSpacingMm => _gridSpacingMm;
+  bool get smartGuidesEnabled => _smartGuidesEnabled;
+  bool get hasUnlockedSelection => selectedItems.any((i) => !i.locked);
 
   bool get isBusy => _isBusy;
   String? get lastError => _lastError;
@@ -582,6 +653,7 @@ class StudioController extends ChangeNotifier {
     _selectedObjectIds = const {};
     _selectedNodeHandle = null;
     _draftPoints = const [];
+    _bezierDraftAnchors = const [];
     _groupCounter = 0;
     _isDraggingNode = false;
     _simulatorTimeline = SimulatorTimeline.empty;
@@ -606,7 +678,12 @@ class StudioController extends ChangeNotifier {
     _transformedActiveObjects = active
         .map(
           (i) => transformStudioObject(
-            i.baseObject,
+            copyStudioObject(
+              i.baseObject,
+              hasFill: i.hasFill,
+              strokeColorIndex: i.strokeColorIndex,
+              strokeWidthMm: i.strokeWidthMm,
+            ),
             centerX: _baseCenterX,
             centerY: _baseCenterY,
             scaleX: sx,
@@ -746,12 +823,14 @@ class StudioController extends ChangeNotifier {
     if (_workspaceMode == mode) return;
     _workspaceMode = mode;
     _draftPoints = const [];
+    _bezierDraftAnchors = const [];
     _isDraggingNode = false;
     if (mode == StudioWorkspaceMode.vector && isDrawingTool) {
       _activeTool = StudioTool.select;
     } else if (mode == StudioWorkspaceMode.stitch &&
         (_activeTool == StudioTool.boxSelect ||
             _activeTool == StudioTool.eraser ||
+            _activeTool == StudioTool.drawBezier ||
             isVectorShapeTool)) {
       _activeTool = StudioTool.select;
     }
@@ -762,6 +841,7 @@ class StudioController extends ChangeNotifier {
     if (_activeTool == tool) return;
     _activeTool = tool;
     _draftPoints = const [];
+    _bezierDraftAnchors = const [];
     _isDraggingNode = false;
     if (tool != StudioTool.nodeEdit) {
       _selectedNodeHandle = null;
@@ -800,6 +880,212 @@ class StudioController extends ChangeNotifier {
     if (_draftPoints.isEmpty) return;
     _draftPoints = const [];
     _safeNotify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pen / Bézier Curve Tool (`B` in Vector mode)
+  // ---------------------------------------------------------------------------
+
+  void addBezierDraftAnchor(Point2D designMm) {
+    if (!isBezierTool) return;
+    if (_bezierDraftAnchors.isNotEmpty) {
+      final last = _bezierDraftAnchors.last.position;
+      final dx = designMm.x - last.x;
+      final dy = designMm.y - last.y;
+      if (math.sqrt(dx * dx + dy * dy) < 0.15) return;
+    }
+    _bezierDraftAnchors = [
+      ..._bezierDraftAnchors,
+      BezierAnchor(position: designMm, mode: BezierNodeMode.corner),
+    ];
+    _safeNotify();
+  }
+
+  void updateLastBezierDraftHandle(
+    Point2D outHandleDesignMm, {
+    bool breakSymmetry = false,
+  }) {
+    if (!isBezierTool || _bezierDraftAnchors.isEmpty) return;
+    final last = _bezierDraftAnchors.last;
+    final dx = outHandleDesignMm.x - last.position.x;
+    final dy = outHandleDesignMm.y - last.position.y;
+    if (math.sqrt(dx * dx + dy * dy) < 0.15) return;
+
+    final updated = breakSymmetry
+        ? last.copyWith(
+            outHandle: outHandleDesignMm,
+            mode: BezierNodeMode.corner,
+          )
+        : BezierAnchor(
+            position: last.position,
+            outHandle: outHandleDesignMm,
+            inHandle: Point2D(
+              x: last.position.x - dx,
+              y: last.position.y - dy,
+            ),
+            mode: BezierNodeMode.symmetric,
+          );
+    _bezierDraftAnchors = [
+      ..._bezierDraftAnchors.sublist(0, _bezierDraftAnchors.length - 1),
+      updated,
+    ];
+    _safeNotify();
+  }
+
+  void removeLastBezierDraftAnchor() {
+    if (_bezierDraftAnchors.isEmpty) return;
+    _bezierDraftAnchors =
+        _bezierDraftAnchors.sublist(0, _bezierDraftAnchors.length - 1);
+    _safeNotify();
+  }
+
+  void cancelBezierDraft() {
+    if (_bezierDraftAnchors.isEmpty) return;
+    _bezierDraftAnchors = const [];
+    _safeNotify();
+  }
+
+  bool commitBezierDraft({required bool closed}) {
+    if (closed ? !canCloseBezier : !canFinishBezierOpen) return false;
+
+    final hasExisting = _items.isNotEmpty;
+    final sx = hasExisting && _baseWidthMm > 1e-4
+        ? _targetWidthMm / _baseWidthMm
+        : 1.0;
+    final sy = hasExisting && _baseHeightMm > 1e-4
+        ? _targetHeightMm / _baseHeightMm
+        : 1.0;
+
+    Point2D toBase(Point2D p) => hasExisting
+        ? inverseTransformPoint(
+            p,
+            centerX: _baseCenterX,
+            centerY: _baseCenterY,
+            scaleX: sx,
+            scaleY: sy,
+            rotationDeg: _rotationDeg,
+          )
+        : p;
+
+    final baseAnchors = _bezierDraftAnchors
+        .map(
+          (a) => BezierAnchor(
+            position: toBase(a.position),
+            inHandle: a.inHandle == null ? null : toBase(a.inHandle!),
+            outHandle: a.outHandle == null ? null : toBase(a.outHandle!),
+            mode: a.mode,
+          ),
+        )
+        .toList(growable: false);
+
+    final basePath = StudioBezierPath(anchors: baseAnchors, closed: closed);
+    final flattened = flattenBezierPath(basePath, toleranceMm: 0.08);
+    if (closed && flattened.length < 3) return false;
+    if (!closed && flattened.length < 2) return false;
+
+    final area = closed ? computeRingAreaMm2(flattened) : -1.0;
+    if (closed && area < 0.05) return false;
+
+    final color = activeDrawColor;
+    final stitchType =
+        closed ? StitchType.tatamiFill : StitchType.runningStitch;
+    final params = copyStitchParams(
+      defaultStitchParams(),
+      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+    );
+    final newObj = StudioObject(
+      id: 'manual_${++_manualIdCounter}',
+      brotherIndex: color.index,
+      brotherName: color.name,
+      colorR: color.r,
+      colorG: color.g,
+      colorB: color.b,
+      visible: true,
+      isDarkOutline: color.index == 20 && !closed,
+      stitchType: stitchType,
+      polygons: [
+        Polygon2D(outer: flattened, holes: const [], areaMm2: area),
+      ],
+      params: params,
+      hasFill: closed,
+      strokeColorIndex: closed ? null : color.index,
+      strokeWidthMm: closed ? 0.0 : 0.6,
+    );
+    final newItem = StudioItem(
+      baseObject: newObj,
+      bezierPath: basePath,
+      hasFill: closed,
+      strokeColorIndex: closed ? null : color.index,
+      strokeWidthMm: closed ? 0.0 : 0.6,
+    );
+
+    _pushUndo();
+    if (!hasExisting) {
+      final b = objectBounds(newObj);
+      _baseWidthMm = math.max(1.0, b.maxX - b.minX);
+      _baseHeightMm = math.max(1.0, b.maxY - b.minY);
+      _baseCenterX = (b.minX + b.maxX) * 0.5;
+      _baseCenterY = (b.minY + b.maxY) * 0.5;
+      _targetWidthMm = _baseWidthMm;
+      _targetHeightMm = _baseHeightMm;
+      _rotationDeg = 0.0;
+      _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
+      _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
+      _items = [newItem];
+    } else {
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _items = [..._items, newItem];
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    }
+
+    _bezierDraftAnchors = const [];
+    _selectedObjectIds = {newObj.id};
+    _selectedNodeHandle = null;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Switches the selected Bézier anchor node mode (`corner` / `smooth` /
+  /// `symmetric`), re-flattens its polygon ring, and regenerates stitches.
+  bool setSelectedBezierNodeMode(BezierNodeMode mode) {
+    final ref = _selectedNodeHandle;
+    if (ref == null) return false;
+    final idx = _items.indexWhere((i) => i.id == ref.objectId);
+    if (idx < 0 || _items[idx].excluded || _items[idx].locked) return false;
+    final bp = _items[idx].bezierPath;
+    if (bp == null || ref.pointIndex < 0 || ref.pointIndex >= bp.anchors.length) {
+      return false;
+    }
+    final current = bp.anchors[ref.pointIndex];
+    if (current.mode == mode) return false;
+
+    final nextAnchor = convertAnchorMode(current, mode);
+    final nextAnchors = List<BezierAnchor>.from(bp.anchors);
+    nextAnchors[ref.pointIndex] = nextAnchor;
+    final nextPath = bp.copyWith(anchors: nextAnchors);
+    final flattened = flattenBezierPath(nextPath, toleranceMm: 0.08);
+    if (nextPath.closed && flattened.length < 3) return false;
+    if (!nextPath.closed && flattened.length < 2) return false;
+
+    _pushUndo();
+    final item = _items[idx];
+    final nextArea = nextPath.closed ? computeRingAreaMm2(flattened) : -1.0;
+    final nextObj = copyStudioObject(
+      item.baseObject,
+      polygons: [
+        Polygon2D(outer: flattened, holes: const [], areaMm2: nextArea),
+      ],
+    );
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = item.copyWith(baseObject: nextObj, bezierPath: nextPath);
+    _items = nextItems;
+    _scheduleRegenerate(immediate: true);
+    return true;
   }
 
   bool commitDraft({bool forceClosed = false}) {
@@ -877,6 +1163,12 @@ class StudioController extends ChangeNotifier {
       stitchType: stitchType,
       polygons: [polygon],
       params: params,
+      hasFill: stitchType == StitchType.tatamiFill ||
+          stitchType == StitchType.tatamiWithOutline,
+      strokeColorIndex: stitchType == StitchType.tatamiFill
+          ? null
+          : color.index,
+      strokeWidthMm: stitchType == StitchType.tatamiFill ? 0.0 : 0.6,
     );
 
     _pushUndo();
@@ -960,6 +1252,8 @@ class StudioController extends ChangeNotifier {
         Polygon2D(outer: basePts, holes: const [], areaMm2: area),
       ],
       params: params,
+      hasFill: true,
+      strokeWidthMm: 0.0,
     );
 
     _pushUndo();
@@ -1160,7 +1454,10 @@ class StudioController extends ChangeNotifier {
       _items = _items
           .map(
             (item) => updates.containsKey(item.id)
-                ? item.copyWith(baseObject: updates[item.id])
+                ? item.copyWith(
+                    baseObject: updates[item.id],
+                    bezierPath: null,
+                  )
                 : item,
           )
           .toList();
@@ -1189,7 +1486,11 @@ class StudioController extends ChangeNotifier {
     _pushUndo();
   }
 
-  void moveNodeVertex(NodeHandleRef ref, Point2D newDesignMm) {
+  void moveNodeVertex(
+    NodeHandleRef ref,
+    Point2D newDesignMm, {
+    bool breakSymmetry = false,
+  }) {
     final idx = _items.indexWhere((i) => i.id == ref.objectId);
     if (idx < 0 || _items[idx].excluded || _items[idx].locked) return;
 
@@ -1210,8 +1511,58 @@ class StudioController extends ChangeNotifier {
     final item = _items[idx];
     final base = item.baseObject;
     StudioObject updated = base;
+    StudioBezierPath? updatedBezier = item.bezierPath;
 
     switch (ref.target) {
+      case NodeHandleTarget.bezierAnchor:
+      case NodeHandleTarget.bezierInHandle:
+      case NodeHandleTarget.bezierOutHandle:
+        final bp = item.bezierPath;
+        if (bp == null ||
+            ref.pointIndex < 0 ||
+            ref.pointIndex >= bp.anchors.length) {
+          return;
+        }
+        final anchor = bp.anchors[ref.pointIndex];
+        final BezierAnchor nextAnchor;
+        if (ref.target == NodeHandleTarget.bezierAnchor) {
+          final dx = basePt.x - anchor.position.x;
+          final dy = basePt.y - anchor.position.y;
+          nextAnchor = BezierAnchor(
+            position: basePt,
+            inHandle: anchor.inHandle == null
+                ? null
+                : Point2D(x: anchor.inHandle!.x + dx, y: anchor.inHandle!.y + dy),
+            outHandle: anchor.outHandle == null
+                ? null
+                : Point2D(
+                    x: anchor.outHandle!.x + dx,
+                    y: anchor.outHandle!.y + dy,
+                  ),
+            mode: anchor.mode,
+          );
+        } else {
+          nextAnchor = updateAnchorHandle(
+            anchor,
+            isOutHandle: ref.target == NodeHandleTarget.bezierOutHandle,
+            newHandlePos: basePt,
+            breakSymmetry: breakSymmetry,
+          );
+        }
+        final nextAnchors = List<BezierAnchor>.from(bp.anchors);
+        nextAnchors[ref.pointIndex] = nextAnchor;
+        updatedBezier = bp.copyWith(anchors: nextAnchors);
+        final flattened = flattenBezierPath(updatedBezier, toleranceMm: 0.08);
+        if (updatedBezier.closed && flattened.length < 3) return;
+        if (!updatedBezier.closed && flattened.length < 2) return;
+        final nextArea =
+            updatedBezier.closed ? computeRingAreaMm2(flattened) : -1.0;
+        updated = copyStudioObject(
+          base,
+          polygons: [
+            Polygon2D(outer: flattened, holes: const [], areaMm2: nextArea),
+          ],
+        );
       case NodeHandleTarget.outer:
         if (ref.polygonIndex < 0 || ref.polygonIndex >= base.polygons.length) {
           return;
@@ -1284,7 +1635,10 @@ class StudioController extends ChangeNotifier {
     }
 
     final nextItems = List<StudioItem>.from(_items);
-    nextItems[idx] = item.copyWith(baseObject: updated);
+    nextItems[idx] = item.copyWith(
+      baseObject: updated,
+      bezierPath: updatedBezier,
+    );
     _items = nextItems;
     _rebuildTransformedObjects();
     final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
@@ -1309,6 +1663,17 @@ class StudioController extends ChangeNotifier {
     final base = _items[idx].baseObject;
 
     switch (ref.target) {
+      case NodeHandleTarget.bezierAnchor:
+        final bp = _items[idx].bezierPath;
+        if (bp == null ||
+            ref.pointIndex < 0 ||
+            ref.pointIndex >= bp.anchors.length) {
+          return false;
+        }
+        return bp.anchors.length > (bp.closed ? 3 : 2);
+      case NodeHandleTarget.bezierInHandle:
+      case NodeHandleTarget.bezierOutHandle:
+        return false;
       case NodeHandleTarget.outer:
         if (ref.polygonIndex < 0 || ref.polygonIndex >= base.polygons.length) {
           return false;
@@ -1363,8 +1728,26 @@ class StudioController extends ChangeNotifier {
     final item = _items[idx];
     final base = item.baseObject;
     StudioObject updated = base;
+    StudioBezierPath? updatedBezier = item.bezierPath;
 
     switch (ref.target) {
+      case NodeHandleTarget.bezierAnchor:
+        final bp = item.bezierPath!;
+        final nextAnchors = List<BezierAnchor>.from(bp.anchors)
+          ..removeAt(ref.pointIndex);
+        updatedBezier = bp.copyWith(anchors: nextAnchors);
+        final flattened = flattenBezierPath(updatedBezier, toleranceMm: 0.08);
+        final nextArea =
+            updatedBezier.closed ? computeRingAreaMm2(flattened) : -1.0;
+        updated = copyStudioObject(
+          base,
+          polygons: [
+            Polygon2D(outer: flattened, holes: const [], areaMm2: nextArea),
+          ],
+        );
+      case NodeHandleTarget.bezierInHandle:
+      case NodeHandleTarget.bezierOutHandle:
+        return false;
       case NodeHandleTarget.outer:
         final poly = base.polygons[ref.polygonIndex];
         final nextOuter = List<Point2D>.from(poly.outer)
@@ -1431,7 +1814,10 @@ class StudioController extends ChangeNotifier {
     }
 
     final nextItems = List<StudioItem>.from(_items);
-    nextItems[idx] = item.copyWith(baseObject: updated);
+    nextItems[idx] = item.copyWith(
+      baseObject: updated,
+      bezierPath: updatedBezier,
+    );
     _items = nextItems;
     _rebuildTransformedObjects();
     final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
@@ -1470,6 +1856,10 @@ class StudioController extends ChangeNotifier {
     int insertedIdx;
 
     switch (target.target) {
+      case NodeHandleTarget.bezierAnchor:
+      case NodeHandleTarget.bezierInHandle:
+      case NodeHandleTarget.bezierOutHandle:
+        return null;
       case NodeHandleTarget.outer:
         if (target.polygonIndex < 0 ||
             target.polygonIndex >= base.polygons.length) {
@@ -1694,9 +2084,102 @@ class StudioController extends ChangeNotifier {
     _safeNotify();
   }
 
+  void toggleRulers() {
+    _showRulers = !_showRulers;
+    _safeNotify();
+  }
+
   void toggleHoop() {
     _showHoop = !_showHoop;
     _safeNotify();
+  }
+
+  void setSnapToGrid(bool enabled) {
+    if (_snapToGrid == enabled) return;
+    _snapToGrid = enabled;
+    _safeNotify();
+  }
+
+  void toggleSnapToGrid() => setSnapToGrid(!_snapToGrid);
+
+  void setSnapToPoints(bool enabled) {
+    if (_snapToPoints == enabled) return;
+    _snapToPoints = enabled;
+    _safeNotify();
+  }
+
+  void toggleSnapToPoints() => setSnapToPoints(!_snapToPoints);
+
+  void setGridSpacingMm(double spacingMm) {
+    final normalized = normalizeGridSpacingMm(spacingMm);
+    if ((normalized - _gridSpacingMm).abs() < 1e-6) return;
+    _gridSpacingMm = normalized;
+    _safeNotify();
+  }
+
+  void setSmartGuidesEnabled(bool enabled) {
+    if (_smartGuidesEnabled == enabled) return;
+    _smartGuidesEnabled = enabled;
+    _safeNotify();
+  }
+
+  void toggleSmartGuides() => setSmartGuidesEnabled(!_smartGuidesEnabled);
+
+  /// Begins translating the unlocked selected objects independently of the rest
+  /// of the design (recording one Undo snapshot).
+  void beginObjectTranslate() {
+    if (_isTranslatingObjects) return;
+    if (!hasUnlockedSelection) return;
+    _isTranslatingObjects = true;
+    _pushUndo();
+  }
+
+  /// Translates unlocked selected objects by `(dxDesignMm, dyDesignMm)` in
+  /// design-mm space while preserving unselected objects' hoop coordinates.
+  void updateObjectTranslate(double dxDesignMm, double dyDesignMm) {
+    if (dxDesignMm.abs() < 1e-9 && dyDesignMm.abs() < 1e-9) return;
+    final unlockedIds = selectedItems
+        .where((i) => !i.locked)
+        .map((i) => i.id)
+        .toSet();
+    if (unlockedIds.isEmpty) return;
+
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final rad = -_rotationDeg * math.pi / 180.0;
+    final cosA = math.cos(rad);
+    final sinA = math.sin(rad);
+    final safeSx = sx.abs() < 1e-6 ? 1.0 : sx;
+    final safeSy = sy.abs() < 1e-6 ? 1.0 : sy;
+    final baseDx = (dxDesignMm * cosA - dyDesignMm * sinA) / safeSx;
+    final baseDy = (dxDesignMm * sinA + dyDesignMm * cosA) / safeSy;
+
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    _items = _items.map((item) {
+      if (!unlockedIds.contains(item.id)) return item;
+      return item.copyWith(
+        baseObject: translateStudioObject(item.baseObject, baseDx, baseDy),
+        bezierPath: item.bezierPath == null
+            ? null
+            : translateBezierPath(item.bezierPath!, baseDx, baseDy),
+      );
+    }).toList();
+
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _safeNotify();
+  }
+
+  /// Finishes per-object translation and regenerates stitches immediately.
+  void endObjectTranslate() {
+    if (!_isTranslatingObjects) return;
+    _isTranslatingObjects = false;
+    _scheduleRegenerate(immediate: true);
   }
 
   // ---------------------------------------------------------------------------
@@ -1744,6 +2227,77 @@ class StudioController extends ChangeNotifier {
     _selectedObjectIds = const {};
     _selectedNodeHandle = null;
     _safeNotify();
+  }
+
+  void selectAllActiveObjects() {
+    final ids = activeItems.map((i) => i.id).toSet();
+    if (ids.isEmpty) return;
+    if (ids.length == _selectedObjectIds.length &&
+        ids.every(_selectedObjectIds.contains)) {
+      return;
+    }
+    _selectedObjectIds = ids;
+    _selectedNodeHandle = null;
+    _safeNotify();
+  }
+
+  /// Duplicates every unlocked selected object offset by `(+4, +4) mm`,
+  /// assigns fresh unique IDs (and fresh group IDs for grouped selections),
+  /// selects the duplicates, supports Undo/Redo, and regenerates stitches.
+  void duplicateSelectedObjects({double offsetMm = 4.0}) {
+    final targets = selectedItems.where((i) => !i.locked).toList();
+    if (targets.isEmpty) return;
+
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final rad = -_rotationDeg * math.pi / 180.0;
+    final cosA = math.cos(rad);
+    final sinA = math.sin(rad);
+    final baseDx = (offsetMm * cosA - offsetMm * sinA) / (sx.abs() < 1e-6 ? 1.0 : sx);
+    final baseDy = (offsetMm * sinA + offsetMm * cosA) / (sy.abs() < 1e-6 ? 1.0 : sy);
+
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    _pushUndo();
+    final groupMap = <String, String>{};
+    final created = <StudioItem>[];
+    final createdIds = <String>{};
+
+    for (final item in targets) {
+      final newId = 'manual_${++_manualIdCounter}';
+      String? newGroupId;
+      if (item.groupId != null) {
+        newGroupId = groupMap.putIfAbsent(
+          item.groupId!,
+          () => 'G${++_groupCounter}',
+        );
+      }
+      final movedObj = copyStudioObject(
+        translateStudioObject(item.baseObject, baseDx, baseDy),
+        id: newId,
+      );
+      created.add(item.copyWith(
+        baseObject: movedObj,
+        locked: false,
+        excluded: false,
+        groupId: newGroupId,
+        bezierPath: item.bezierPath == null
+            ? null
+            : translateBezierPath(item.bezierPath!, baseDx, baseDy),
+      ));
+      createdIds.add(newId);
+    }
+
+    _items = [...activeItems, ...created, ...excludedItems];
+    _selectedObjectIds = createdIds;
+    _selectedNodeHandle = null;
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _scheduleRegenerate(immediate: true);
   }
 
   // ---------------------------------------------------------------------------
@@ -1953,6 +2507,126 @@ class StudioController extends ChangeNotifier {
     _scheduleRegenerate(immediate: true);
   }
 
+  // ---------------------------------------------------------------------------
+  // Vector-mode Live Stroke & Fill Appearance Controls (non-destructive)
+  // ---------------------------------------------------------------------------
+
+  bool _appearanceUndoPushed = false;
+
+  void beginAppearanceEdit() {
+    if (_appearanceUndoPushed) return;
+    _appearanceUndoPushed = true;
+    _pushUndo();
+  }
+
+  void endAppearanceEdit() {
+    _appearanceUndoPushed = false;
+  }
+
+  void updateObjectFillEnabled(String id, bool hasFill) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].locked) return;
+    if (_items[idx].hasFill == hasFill) return;
+    _pushUndo();
+    final item = _items[idx];
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = item.copyWith(
+      hasFill: hasFill,
+      baseObject: copyStudioObject(item.baseObject, hasFill: hasFill),
+    );
+    _items = nextItems;
+    _rebuildTransformedObjects();
+    _safeNotify();
+  }
+
+  void updateObjectStroke(
+    String id, {
+    int? strokeColorIndex,
+    bool clearStroke = false,
+    double? strokeWidthMm,
+    bool recordUndo = true,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].locked) return;
+    final item = _items[idx];
+    final nextColorIdx =
+        clearStroke ? null : (strokeColorIndex ?? item.strokeColorIndex);
+    final nextWidth = clearStroke
+        ? 0.0
+        : (strokeWidthMm ?? item.strokeWidthMm).clamp(0.0, 20.0);
+    if (nextColorIdx == item.strokeColorIndex &&
+        (nextWidth - item.strokeWidthMm).abs() < 1e-4) {
+      return;
+    }
+    if (recordUndo) _pushUndo();
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = item.copyWith(
+      strokeColorIndex: nextColorIdx,
+      strokeWidthMm: nextWidth,
+      baseObject: copyStudioObject(
+        item.baseObject,
+        strokeColorIndex: nextColorIdx,
+        strokeWidthMm: nextWidth,
+      ),
+    );
+    _items = nextItems;
+    _rebuildTransformedObjects();
+    _safeNotify();
+  }
+
+  void batchUpdateSelectedFillEnabled(bool hasFill) {
+    final targets = _items.any(
+      (i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id),
+    );
+    if (!targets) return;
+    _pushUndo();
+    _items = _items.map((item) {
+      if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
+        return item.copyWith(
+          hasFill: hasFill,
+          baseObject: copyStudioObject(item.baseObject, hasFill: hasFill),
+        );
+      }
+      return item;
+    }).toList();
+    _rebuildTransformedObjects();
+    _safeNotify();
+  }
+
+  void batchUpdateSelectedStroke({
+    int? strokeColorIndex,
+    bool clearStroke = false,
+    double? strokeWidthMm,
+    bool recordUndo = true,
+  }) {
+    final targets = _items.any(
+      (i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id),
+    );
+    if (!targets) return;
+    if (recordUndo) _pushUndo();
+    _items = _items.map((item) {
+      if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
+        final nextColorIdx =
+            clearStroke ? null : (strokeColorIndex ?? item.strokeColorIndex);
+        final nextWidth = clearStroke
+            ? 0.0
+            : (strokeWidthMm ?? item.strokeWidthMm).clamp(0.0, 20.0);
+        return item.copyWith(
+          strokeColorIndex: nextColorIdx,
+          strokeWidthMm: nextWidth,
+          baseObject: copyStudioObject(
+            item.baseObject,
+            strokeColorIndex: nextColorIdx,
+            strokeWidthMm: nextWidth,
+          ),
+        );
+      }
+      return item;
+    }).toList();
+    _rebuildTransformedObjects();
+    _safeNotify();
+  }
+
   /// Applies [angleDeg] (`0°–180°`) to every unlocked selected object.
   void batchUpdateSelectedAngle(
     double angleDeg, {
@@ -2003,6 +2677,14 @@ class StudioController extends ChangeNotifier {
           pivotY: pivotY,
           horizontal: horizontal,
         ),
+        bezierPath: item.bezierPath == null
+            ? null
+            : flipBezierPath(
+                item.bezierPath!,
+                pivotX: pivotX,
+                pivotY: pivotY,
+                horizontal: horizontal,
+              ),
       );
     }).toList();
     _scheduleRegenerate(immediate: true);
@@ -2057,6 +2739,9 @@ class StudioController extends ChangeNotifier {
       if (d == null) return item;
       return item.copyWith(
         baseObject: translateStudioObject(item.baseObject, d.dx, d.dy),
+        bezierPath: item.bezierPath == null
+            ? null
+            : translateBezierPath(item.bezierPath!, d.dx, d.dy),
       );
     }).toList();
     _rebuildTransformedObjects();
@@ -2351,7 +3036,7 @@ class StudioController extends ChangeNotifier {
     _selectedObjectIds = const {};
     _selectedNodeHandle = null;
     _draftPoints = const [];
-    _groupCounter = 0;
+    _bezierDraftAnchors = const [];
     _isDraggingNode = false;
     _isDraggingOffset = false;
     _simulatorTimeline = SimulatorTimeline.empty;
@@ -2417,6 +3102,7 @@ class StudioController extends ChangeNotifier {
     _selectedObjectIds = const {};
     _selectedNodeHandle = null;
     _draftPoints = const [];
+    _bezierDraftAnchors = const [];
     _groupCounter = 0;
     _isDraggingNode = false;
     _simulatorTimeline = SimulatorTimeline.empty;

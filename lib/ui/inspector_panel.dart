@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../exporters/brother_palette.dart';
 import '../l10n/app_strings.dart';
 import '../src/rust/geom/boolean.dart';
 import '../src/rust/model/element.dart';
@@ -710,6 +712,44 @@ class _InspectorPanelState extends State<InspectorPanel> {
           ),
         ),
         const Divider(height: 16),
+        _buildAppearanceSection(
+          context,
+          c,
+          s,
+          enabled: !item.locked && !c.isBusy,
+          hasFill: item.hasFill,
+          fillBrotherIndex: item.brotherIndex,
+          fillColorArgb: item.argb,
+          fillColorName: item.brotherName,
+          strokeColorIndex: item.strokeColorIndex,
+          strokeWidthMm: item.strokeWidthMm,
+          onToggleFill: (v) => c.updateObjectFillEnabled(item.id, v),
+          onPickFillColor: (chosen) => c.updateObjectColor(item.id, chosen),
+          onToggleStroke: (v) {
+            if (v) {
+              c.updateObjectStroke(
+                item.id,
+                strokeColorIndex: item.strokeColorIndex ?? 20,
+                strokeWidthMm:
+                    item.strokeWidthMm > 0 ? item.strokeWidthMm : 0.6,
+              );
+            } else {
+              c.updateObjectStroke(item.id, clearStroke: true);
+            }
+          },
+          onPickStrokeColor: (chosen) => c.updateObjectStroke(
+            item.id,
+            strokeColorIndex: chosen.index,
+            strokeWidthMm: item.strokeWidthMm > 0 ? item.strokeWidthMm : 0.6,
+          ),
+          onStrokeWidthChanged: (w) => c.updateObjectStroke(
+            item.id,
+            strokeColorIndex: item.strokeColorIndex ?? 20,
+            strokeWidthMm: w,
+            recordUndo: false,
+          ),
+        ),
+        const Divider(height: 16),
         Text(
           s.transformAlignHeader,
           style: TextStyle(
@@ -777,6 +817,210 @@ class _InspectorPanelState extends State<InspectorPanel> {
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildAppearanceSection(
+    BuildContext context,
+    StudioController c,
+    AppStrings s, {
+    required bool enabled,
+    required bool hasFill,
+    required int fillBrotherIndex,
+    required int fillColorArgb,
+    required String fillColorName,
+    required int? strokeColorIndex,
+    required double strokeWidthMm,
+    required ValueChanged<bool> onToggleFill,
+    required ValueChanged<BrotherThreadColor> onPickFillColor,
+    required ValueChanged<bool> onToggleStroke,
+    required ValueChanged<BrotherThreadColor> onPickStrokeColor,
+    required ValueChanged<double> onStrokeWidthChanged,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final hasStroke = strokeColorIndex != null && strokeWidthMm > 0;
+    final strokeColor =
+        strokeColorIndex == null ? null : BrotherPalette.byIndex(strokeColorIndex);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          s.appearanceHeader,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 6),
+        // Fill row
+        Row(
+          children: [
+            SizedBox(
+              width: 58,
+              child: Text(
+                s.appearanceFillLabel,
+                style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+              ),
+            ),
+            Tooltip(
+              message: s.appearanceFillColorTooltip,
+              child: Material(
+                color: hasFill ? Color(fillColorArgb) : Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(5),
+                  side: BorderSide(color: cs.outline),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey('appearance_fill_swatch'),
+                  onTap: !enabled
+                      ? null
+                      : () async {
+                          final chosen = await showBrotherColorPickerDialog(
+                            context,
+                            currentIndex: fillBrotherIndex,
+                          );
+                          if (chosen != null) {
+                            onPickFillColor(chosen);
+                          }
+                        },
+                  child: SizedBox(
+                    width: 26,
+                    height: 20,
+                    child: hasFill
+                        ? null
+                        : Icon(
+                            Icons.block_rounded,
+                            size: 13,
+                            color: cs.onSurfaceVariant,
+                          ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                hasFill ? '#$fillBrotherIndex $fillColorName' : s.appearanceNoneLabel,
+                style: TextStyle(fontSize: 10.5, color: cs.onSurface),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            Switch(
+              key: const ValueKey('appearance_fill_toggle'),
+              value: hasFill,
+              onChanged: enabled ? onToggleFill : null,
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        // Stroke row
+        Row(
+          children: [
+            SizedBox(
+              width: 58,
+              child: Text(
+                s.appearanceStrokeLabel,
+                style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+              ),
+            ),
+            Tooltip(
+              message: s.appearanceStrokeColorTooltip,
+              child: Material(
+                color: hasStroke && strokeColor != null
+                    ? Color(strokeColor.argb)
+                    : Colors.transparent,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(5),
+                  side: BorderSide(color: cs.outline),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  key: const ValueKey('appearance_stroke_swatch'),
+                  onTap: !enabled
+                      ? null
+                      : () async {
+                          final chosen = await showBrotherColorPickerDialog(
+                            context,
+                            currentIndex: strokeColorIndex ?? 20,
+                          );
+                          if (chosen != null) {
+                            onPickStrokeColor(chosen);
+                          }
+                        },
+                  child: SizedBox(
+                    width: 26,
+                    height: 20,
+                    child: hasStroke
+                        ? null
+                        : Icon(
+                            Icons.block_rounded,
+                            size: 13,
+                            color: cs.onSurfaceVariant,
+                          ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                hasStroke && strokeColor != null
+                    ? '#${strokeColor.index} ${strokeColor.name}'
+                    : s.appearanceNoneLabel,
+                style: TextStyle(fontSize: 10.5, color: cs.onSurface),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            Switch(
+              key: const ValueKey('appearance_stroke_toggle'),
+              value: hasStroke,
+              onChanged: enabled ? onToggleStroke : null,
+            ),
+          ],
+        ),
+        // Stroke width slider
+        if (hasStroke) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  s.appearanceStrokeWidthLabel,
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                ),
+              ),
+              Text(
+                '${strokeWidthMm.toStringAsFixed(1)} mm',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurface,
+                ),
+              ),
+            ],
+          ),
+          Slider(
+            key: const ValueKey('appearance_stroke_width_slider'),
+            value: strokeWidthMm.clamp(0.2, 6.0),
+            min: 0.2,
+            max: 6.0,
+            divisions: 58,
+            onChangeStart: enabled ? (_) => c.beginAppearanceEdit() : null,
+            onChanged: enabled ? onStrokeWidthChanged : null,
+            onChangeEnd: enabled ? (_) => c.endAppearanceEdit() : null,
+          ),
+        ],
+        const SizedBox(height: 2),
+        Text(
+          s.appearanceNonDestructiveNote,
+          style: TextStyle(fontSize: 9.5, color: cs.onSurfaceVariant),
+        ),
       ],
     );
   }
@@ -1008,6 +1252,44 @@ class _InspectorPanelState extends State<InspectorPanel> {
             visualDensity: VisualDensity.compact,
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             minimumSize: const Size(0, 30),
+          ),
+        ),
+        const Divider(height: 12),
+        _buildAppearanceSection(
+          context,
+          c,
+          s,
+          enabled: hasUnlocked,
+          hasFill: selected.first.hasFill,
+          fillBrotherIndex: selected.first.brotherIndex,
+          fillColorArgb: selected.first.argb,
+          fillColorName: selected.first.brotherName,
+          strokeColorIndex: selected.first.strokeColorIndex,
+          strokeWidthMm: selected.first.strokeWidthMm,
+          onToggleFill: c.batchUpdateSelectedFillEnabled,
+          onPickFillColor: c.batchUpdateSelectedColor,
+          onToggleStroke: (v) {
+            if (v) {
+              c.batchUpdateSelectedStroke(
+                strokeColorIndex: selected.first.strokeColorIndex ?? 20,
+                strokeWidthMm: selected.first.strokeWidthMm > 0
+                    ? selected.first.strokeWidthMm
+                    : 0.6,
+              );
+            } else {
+              c.batchUpdateSelectedStroke(clearStroke: true);
+            }
+          },
+          onPickStrokeColor: (chosen) => c.batchUpdateSelectedStroke(
+            strokeColorIndex: chosen.index,
+            strokeWidthMm: selected.first.strokeWidthMm > 0
+                ? selected.first.strokeWidthMm
+                : 0.6,
+          ),
+          onStrokeWidthChanged: (w) => c.batchUpdateSelectedStroke(
+            strokeColorIndex: selected.first.strokeColorIndex ?? 20,
+            strokeWidthMm: w,
+            recordUndo: false,
           ),
         ),
       ],
