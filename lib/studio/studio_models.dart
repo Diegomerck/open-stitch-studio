@@ -5,12 +5,15 @@ import 'dart:typed_data';
 import 'package:image/image.dart' as img;
 
 import '../exporters/brother_palette.dart';
+import '../exporters/thread_charts.dart';
 import '../models/machine_preset.dart';
 import '../src/rust/model/element.dart';
 import '../src/rust/model/geometry.dart';
 import '../src/rust/model/stitch_plan.dart';
 import '../src/rust/trace/vtracer_engine.dart';
 import 'bezier_path.dart';
+import 'fabric_presets.dart';
+import 'text_lettering.dart';
 
 /// Supported machine-stitch binary and vector export formats.
 enum EmbroideryExportFormat {
@@ -48,10 +51,148 @@ class UnsupportedProjectVersionException extends FormatException {
 }
 
 /// Current `.ostitch` JSON project schema version.
-const int ostitchSchemaVersion = 2;
+const int ostitchSchemaVersion = 3;
 
 /// Canonical format identifier stored inside `.ostitch` JSON project files.
 const String ostitchFormatId = 'open-stitch-studio';
+
+/// Per-object thread swatch override stored inside a named [StudioColorway].
+class ColorwaySwatchOverride {
+  const ColorwaySwatchOverride({
+    required this.brand,
+    required this.code,
+    required this.name,
+    required this.r,
+    required this.g,
+    required this.b,
+    required this.brotherIndex,
+  });
+
+  final ThreadBrand brand;
+  final String code;
+  final String name;
+  final int r;
+  final int g;
+  final int b;
+  final int brotherIndex;
+
+  ThreadSwatch toSwatch() => ThreadSwatch(
+        brand: brand,
+        code: code,
+        name: name,
+        r: r,
+        g: g,
+        b: b,
+      );
+
+  factory ColorwaySwatchOverride.fromSwatch(ThreadSwatch s) =>
+      ColorwaySwatchOverride(
+        brand: s.brand,
+        code: s.code,
+        name: s.name,
+        r: s.r,
+        g: s.g,
+        b: s.b,
+        brotherIndex: s.brotherFallbackIndex,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'brand': brand.id,
+        'code': code,
+        'name': name,
+        'r': r,
+        'g': g,
+        'b': b,
+        'brotherIndex': brotherIndex,
+      };
+
+  factory ColorwaySwatchOverride.fromJson(Map<String, dynamic> json) {
+    final r = _readInt(json['r'], 0).clamp(0, 255);
+    final g = _readInt(json['g'], 0).clamp(0, 255);
+    final b = _readInt(json['b'], 0).clamp(0, 255);
+    final bi = _readInt(json['brotherIndex'], BrotherPalette.findNearest(r, g, b).index)
+        .clamp(1, 64);
+    return ColorwaySwatchOverride(
+      brand: ThreadBrand.fromId(json['brand'] as String?),
+      code: json['code'] is String ? json['code'] as String : '$bi',
+      name: json['name'] is String ? json['name'] as String : BrotherPalette.byIndex(bi).name,
+      r: r,
+      g: g,
+      b: b,
+      brotherIndex: bi,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ColorwaySwatchOverride &&
+          other.brand == brand &&
+          other.code == code &&
+          other.name == name &&
+          other.r == r &&
+          other.g == g &&
+          other.b == b &&
+          other.brotherIndex == brotherIndex);
+
+  @override
+  int get hashCode => Object.hash(brand, code, name, r, g, b, brotherIndex);
+}
+
+/// Non-destructive named thread palette preset stored inside a project file.
+class StudioColorway {
+  const StudioColorway({
+    required this.id,
+    required this.name,
+    required this.swatchesByObjectId,
+    this.isDarkGarment = false,
+  });
+
+  final String id;
+  final String name;
+  final Map<String, ColorwaySwatchOverride> swatchesByObjectId;
+  final bool isDarkGarment;
+
+  StudioColorway copyWith({
+    String? id,
+    String? name,
+    Map<String, ColorwaySwatchOverride>? swatchesByObjectId,
+    bool? isDarkGarment,
+  }) =>
+      StudioColorway(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        swatchesByObjectId: swatchesByObjectId ?? this.swatchesByObjectId,
+        isDarkGarment: isDarkGarment ?? this.isDarkGarment,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'isDarkGarment': isDarkGarment,
+        'swatches': swatchesByObjectId.map(
+          (k, v) => MapEntry(k, v.toJson()),
+        ),
+      };
+
+  factory StudioColorway.fromJson(Map<String, dynamic> json) {
+    final rawSwatches = json['swatches'];
+    final map = <String, ColorwaySwatchOverride>{};
+    if (rawSwatches is Map) {
+      rawSwatches.forEach((key, value) {
+        if (key is String && value is Map<String, dynamic>) {
+          map[key] = ColorwaySwatchOverride.fromJson(value);
+        }
+      });
+    }
+    return StudioColorway(
+      id: json['id'] is String ? json['id'] as String : 'cw_default',
+      name: json['name'] is String ? json['name'] as String : 'Original',
+      swatchesByObjectId: map,
+      isDarkGarment: _readBool(json['isDarkGarment'], false),
+    );
+  }
+}
 
 /// Versioned, self-contained JSON project document (`.ostitch`) preserving
 /// design metadata, machine preset, placement transforms, and every editable
@@ -75,6 +216,10 @@ class StudioProjectDocument {
     required this.offsetYMm,
     required this.rotationDeg,
     required this.items,
+    this.activeThreadBrand = ThreadBrand.brother,
+    this.activeFabricPresetId,
+    this.colorways = const [],
+    this.activeColorwayId,
   });
 
   final int version;
@@ -93,6 +238,10 @@ class StudioProjectDocument {
   final double offsetYMm;
   final double rotationDeg;
   final List<StudioItem> items;
+  final ThreadBrand activeThreadBrand;
+  final FabricPresetId? activeFabricPresetId;
+  final List<StudioColorway> colorways;
+  final String? activeColorwayId;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -114,6 +263,12 @@ class StudioProjectDocument {
         'y': offsetYMm,
       },
       'designRotation': rotationDeg,
+      'activeThreadBrand': activeThreadBrand.id,
+      if (activeFabricPresetId != null)
+        'activeFabricPresetId': activeFabricPresetId!.name,
+      if (colorways.isNotEmpty)
+        'colorways': colorways.map((c) => c.toJson()).toList(growable: false),
+      if (activeColorwayId != null) 'activeColorwayId': activeColorwayId,
       'items': items.map(_studioItemToJson).toList(growable: false),
     };
   }
@@ -180,6 +335,14 @@ class StudioProjectDocument {
         ? _readDouble(offsetMap['y'], 0.0)
         : 0.0;
 
+    final rawColorways = json['colorways'];
+    final colorways = rawColorways is List
+        ? rawColorways
+            .whereType<Map<String, dynamic>>()
+            .map(StudioColorway.fromJson)
+            .toList(growable: false)
+        : const <StudioColorway>[];
+
     return StudioProjectDocument(
       version: rawVersion,
       designLabel: sanitizeDesignLabel(
@@ -201,6 +364,13 @@ class StudioProjectDocument {
       offsetYMm: offsetYMm.clamp(-200.0, 200.0),
       rotationDeg: _readDouble(json['designRotation'], 0.0) % 360.0,
       items: items,
+      activeThreadBrand: ThreadBrand.fromId(json['activeThreadBrand'] as String?),
+      activeFabricPresetId:
+          FabricPresetId.fromId(json['activeFabricPresetId'] as String?),
+      colorways: colorways,
+      activeColorwayId: json['activeColorwayId'] is String
+          ? json['activeColorwayId'] as String
+          : null,
     );
   }
 
@@ -451,6 +621,13 @@ Map<String, dynamic> _studioItemToJson(StudioItem item) {
     'locked': item.locked,
     if (item.groupId != null) 'groupId': item.groupId,
     if (item.bezierPath != null) 'bezierPath': item.bezierPath!.toJson(),
+    if (item.textMeta != null) 'textMeta': item.textMeta!.toJson(),
+    if (item.threadBrand != ThreadBrand.brother)
+      'threadBrand': item.threadBrand.id,
+    if (item.threadCode != null) 'threadCode': item.threadCode,
+    if (item.threadName != null) 'threadName': item.threadName,
+    if (item.fabricPresetId != null)
+      'fabricPresetId': item.fabricPresetId!.name,
     'hasFill': item.hasFill,
     if (item.strokeColorIndex != null)
       'strokeColorIndex': item.strokeColorIndex,
@@ -510,6 +687,15 @@ StudioItem _studioItemFromJson(Map<String, dynamic> json) {
     bezierPath: json['bezierPath'] is Map<String, dynamic>
         ? StudioBezierPath.fromJson(json['bezierPath'] as Map<String, dynamic>)
         : null,
+    textMeta: json['textMeta'] is Map<String, dynamic>
+        ? StudioTextMeta.fromJson(json['textMeta'] as Map<String, dynamic>)
+        : null,
+    threadBrand: ThreadBrand.fromId(json['threadBrand'] as String?),
+    threadCode:
+        json['threadCode'] is String ? json['threadCode'] as String : null,
+    threadName:
+        json['threadName'] is String ? json['threadName'] as String : null,
+    fabricPresetId: FabricPresetId.fromId(json['fabricPresetId'] as String?),
     hasFill: hasFill,
     strokeColorIndex: strokeColorIndex,
     strokeWidthMm: strokeWidthMm,
@@ -547,6 +733,7 @@ enum StudioTool {
   drawRunning,
   drawSatin,
   drawTatami,
+  drawText,
 }
 
 /// Generates a closed CCW/axis-aligned rectangle ring from drag corners.
@@ -655,6 +842,11 @@ class StudioItem {
     this.locked = false,
     this.groupId,
     this.bezierPath,
+    this.textMeta,
+    this.threadBrand = ThreadBrand.brother,
+    this.threadCode,
+    this.threadName,
+    this.fabricPresetId,
     this.hasFill = true,
     this.strokeColorIndex,
     this.strokeWidthMm = 0.0,
@@ -665,6 +857,11 @@ class StudioItem {
   final bool locked;
   final String? groupId;
   final StudioBezierPath? bezierPath;
+  final StudioTextMeta? textMeta;
+  final ThreadBrand threadBrand;
+  final String? threadCode;
+  final String? threadName;
+  final FabricPresetId? fabricPresetId;
   final bool hasFill;
   final int? strokeColorIndex;
   final double strokeWidthMm;
@@ -674,6 +871,16 @@ class StudioItem {
   StitchType get stitchType => baseObject.stitchType;
   int get brotherIndex => baseObject.brotherIndex;
   String get brotherName => baseObject.brotherName;
+  String get effectiveThreadCode => threadCode ?? '$brotherIndex';
+  String get effectiveThreadName => threadName ?? brotherName;
+  ThreadSwatch get threadSwatch => ThreadSwatch(
+        brand: threadBrand,
+        code: effectiveThreadCode,
+        name: effectiveThreadName,
+        r: colorR,
+        g: colorG,
+        b: colorB,
+      );
   int get colorR => baseObject.colorR;
   int get colorG => baseObject.colorG;
   int get colorB => baseObject.colorB;
@@ -691,6 +898,11 @@ class StudioItem {
     bool? locked,
     Object? groupId = _unset,
     Object? bezierPath = _unset,
+    Object? textMeta = _unset,
+    ThreadBrand? threadBrand,
+    Object? threadCode = _unset,
+    Object? threadName = _unset,
+    Object? fabricPresetId = _unset,
     bool? hasFill,
     Object? strokeColorIndex = _unset,
     double? strokeWidthMm,
@@ -703,6 +915,19 @@ class StudioItem {
       bezierPath: identical(bezierPath, _unset)
           ? this.bezierPath
           : bezierPath as StudioBezierPath?,
+      textMeta: identical(textMeta, _unset)
+          ? this.textMeta
+          : textMeta as StudioTextMeta?,
+      threadBrand: threadBrand ?? this.threadBrand,
+      threadCode: identical(threadCode, _unset)
+          ? this.threadCode
+          : threadCode as String?,
+      threadName: identical(threadName, _unset)
+          ? this.threadName
+          : threadName as String?,
+      fabricPresetId: identical(fabricPresetId, _unset)
+          ? this.fabricPresetId
+          : fabricPresetId as FabricPresetId?,
       hasFill: hasFill ?? this.hasFill,
       strokeColorIndex: identical(strokeColorIndex, _unset)
           ? this.strokeColorIndex

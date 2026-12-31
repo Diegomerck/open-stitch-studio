@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:open_stitch_studio/src/rust/api/bridge_api.dart';
 import 'package:open_stitch_studio/src/rust/geom/boolean.dart';
+import 'package:open_stitch_studio/src/rust/geom/lettering.dart';
 import 'package:open_stitch_studio/src/rust/model/element.dart';
 import 'package:open_stitch_studio/src/rust/model/geometry.dart';
 import 'package:open_stitch_studio/src/rust/open_stitch_bridge.dart';
@@ -434,6 +435,51 @@ void main() {
       final reimported = await importSvg(svgText: svg, targetWidthMm: 20.0);
       expect(reimported.shapes.length, 1);
       expect(reimported.shapes.first.polygons.first.holes.length, 1);
+    },
+  );
+
+  test(
+    'Rust bridge generates curved lettering polygons and auto-converts Satin columns',
+    skip: libPath == null ? 'open_stitch_core native library not built' : false,
+    () async {
+      final textPolys = await generateTextPolygons(
+        text: 'HOLA O',
+        fontStyle: TextFontStyle.blockBold,
+        fontSizeMm: 12.0,
+        letterSpacingMm: 0.8,
+        alignment: TextAlignment.center,
+        arcAngleDeg: 45.0,
+        arcRadiusMm: 40.0,
+        originX: 0.0,
+        originY: 0.0,
+      );
+      expect(textPolys.length, greaterThanOrEqualTo(4));
+      expect(textPolys.any((p) => p.holes.isNotEmpty), isTrue);
+
+      final ring = Polygon2D(
+        outer: const [
+          Point2D(x: 0.0, y: 0.0),
+          Point2D(x: 20.0, y: 0.0),
+          Point2D(x: 20.0, y: 20.0),
+          Point2D(x: 0.0, y: 20.0),
+        ],
+        holes: const [
+          Ring2D(
+            points: [
+              Point2D(x: 3.0, y: 3.0),
+              Point2D(x: 3.0, y: 17.0),
+              Point2D(x: 17.0, y: 17.0),
+              Point2D(x: 17.0, y: 3.0),
+            ],
+          ),
+        ],
+        areaMm2: 204.0,
+      );
+      final rails = autoConvertToSatin(polygons: [ring], satinWidthMm: 2.5);
+      expect(rails, isNotNull);
+      expect(rails!.railA.length, greaterThanOrEqualTo(5));
+      expect(rails.railB.length, greaterThanOrEqualTo(5));
+      expect(rails.rungs, isNotEmpty);
     },
   );
 }

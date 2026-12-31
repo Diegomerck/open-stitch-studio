@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../src/rust/api/bridge_api.dart' as rust_api;
 import '../src/rust/geom/boolean.dart';
 import '../src/rust/open_stitch_bridge.dart';
+import '../studio/fabric_presets.dart';
 import '../studio/recent_projects.dart';
 import '../studio/snap_engine.dart';
 import '../studio/studio_controller.dart';
@@ -813,6 +814,46 @@ class DesktopMenuBar extends StatelessWidget {
                           icon: Icons.auto_fix_high_rounded,
                           onPressed: canAutoroute ? c.autorouteSequence : null,
                         ),
+                        item(
+                          key: const ValueKey('menu_stitch_auto_satin'),
+                          label: s.menuConvertToSatin,
+                          tooltip: s.convertToSatinTooltip,
+                          icon: Icons.line_weight_rounded,
+                          onPressed:
+                              hasUnlocked ? c.convertSelectedToSatinColumn : null,
+                        ),
+                        item(
+                          key: const ValueKey('menu_stitch_spread_angles'),
+                          label: s.menuSpreadAngles,
+                          tooltip: s.spreadAnglesTooltip,
+                          icon: Icons.sync_alt_rounded,
+                          onPressed: c.selectedItems.length >= 2 && !busy
+                              ? c.spreadSelectedAngles
+                              : null,
+                        ),
+                        sub(
+                          key: const ValueKey('menu_stitch_fabric_presets'),
+                          label: s.menuFabricPresetsSubmenu,
+                          icon: Icons.texture_rounded,
+                          enabled: c.activeItems.isNotEmpty && !busy,
+                          children: [
+                            for (final preset in FabricPresets.all)
+                              item(
+                                key: ValueKey(
+                                  'menu_fabric_preset_${preset.id.name}',
+                                ),
+                                label: s.fabricPresetLabel(preset.id.name),
+                                tooltip: s.fabricPresetTooltip(preset.id.name),
+                                checked:
+                                    c.activeFabricPresetId == preset.id,
+                                onPressed: () => c.applyFabricPreset(
+                                  preset.id,
+                                  selectedOnly:
+                                      c.selectedObjectIds.isNotEmpty,
+                                ),
+                              ),
+                          ],
+                        ),
                         const Divider(height: 6),
                         item(
                           key: const ValueKey('menu_stitch_mode_vector'),
@@ -1017,6 +1058,7 @@ Future<void> showKeyboardShortcutsDialog(BuildContext context) {
               section(s.shortcutsCatVectorTools, [
                 ('V', s.toolSelect),
                 ('B', s.isEs ? 'Pluma / Bézier (B)' : 'Pen / Bézier (B)'),
+                ('T', s.toolText),
                 ('M', s.isEs ? 'Selección por área (M)' : 'Box Select (M)'),
                 ('E', s.toolEraser),
                 ('U', s.isEs ? 'Rectángulo (U)' : 'Rectangle (U)'),

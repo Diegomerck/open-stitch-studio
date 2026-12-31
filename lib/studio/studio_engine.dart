@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import '../src/rust/api/bridge_api.dart' as rust_api;
 import '../src/rust/geom/boolean.dart';
+import '../src/rust/geom/lettering.dart';
 import '../src/rust/model/element.dart';
 import '../src/rust/model/geometry.dart';
 import '../src/rust/model/stitch_plan.dart';
@@ -73,6 +74,23 @@ abstract class StudioEngine {
   Future<String> exportSvg({
     required List<StudioObject> objects,
     required String label,
+  });
+
+  Future<List<Polygon2D>> generateTextPolygons({
+    required String text,
+    required TextFontStyle fontStyle,
+    required double fontSizeMm,
+    required double letterSpacingMm,
+    required TextAlignment alignment,
+    required double arcAngleDeg,
+    required double arcRadiusMm,
+    required double originX,
+    required double originY,
+  });
+
+  Future<SatinRails?> autoConvertToSatin({
+    required List<Polygon2D> polygons,
+    required double satinWidthMm,
   });
 }
 
@@ -210,5 +228,43 @@ class RustStudioEngine implements StudioEngine {
   }) async {
     await initialize();
     return rust_api.exportSvg(objects: objects, label: label);
+  }
+
+  @override
+  Future<List<Polygon2D>> generateTextPolygons({
+    required String text,
+    required TextFontStyle fontStyle,
+    required double fontSizeMm,
+    required double letterSpacingMm,
+    required TextAlignment alignment,
+    required double arcAngleDeg,
+    required double arcRadiusMm,
+    required double originX,
+    required double originY,
+  }) async {
+    await initialize();
+    return rust_api.generateTextPolygons(
+      text: text,
+      fontStyle: fontStyle,
+      fontSizeMm: fontSizeMm,
+      letterSpacingMm: letterSpacingMm,
+      alignment: alignment,
+      arcAngleDeg: arcAngleDeg,
+      arcRadiusMm: arcRadiusMm,
+      originX: originX,
+      originY: originY,
+    );
+  }
+
+  @override
+  Future<SatinRails?> autoConvertToSatin({
+    required List<Polygon2D> polygons,
+    required double satinWidthMm,
+  }) async {
+    await initialize();
+    return rust_api.autoConvertToSatin(
+      polygons: polygons,
+      satinWidthMm: satinWidthMm,
+    );
   }
 }

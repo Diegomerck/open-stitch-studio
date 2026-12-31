@@ -54,6 +54,14 @@ class ToolRail extends StatelessWidget {
                 selected: controller.activeTool == StudioTool.nodeEdit,
                 onTap: () => controller.setActiveTool(StudioTool.nodeEdit),
               ),
+              _ToolButton(
+                key: const ValueKey('tool_draw_text'),
+                icon: Icons.text_fields_rounded,
+                badge: 'T',
+                tooltip: s.toolTextTooltip,
+                selected: controller.activeTool == StudioTool.drawText,
+                onTap: () => controller.setActiveTool(StudioTool.drawText),
+              ),
               if (isVector) ...[
                 // Vector cleanup & Pen/Bézier tools
                 _ToolButton(

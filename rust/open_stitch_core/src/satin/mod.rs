@@ -1,3 +1,4 @@
+pub mod auto_convert;
 pub mod compensation;
 pub mod rails;
 pub mod rungs;

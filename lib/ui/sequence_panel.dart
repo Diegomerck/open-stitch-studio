@@ -2,36 +2,93 @@
 import 'package:flutter/material.dart';
 
 import '../exporters/brother_palette.dart';
+import '../exporters/thread_charts.dart';
 import '../l10n/app_strings.dart';
 import '../src/rust/model/element.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
 import 'app_settings.dart';
 
-/// Opens a modal 64-color Brother PEC thread picker dialog.
-Future<BrotherThreadColor?> showBrotherColorPickerDialog(
+/// Opens a multi-brand thread color picker dialog supporting Brother (64),
+/// Madeira Polyneon 40, and Isacord 40 with live code/name search.
+Future<ThreadSwatch?> showThreadColorPickerDialog(
   BuildContext context, {
-  required int currentIndex,
+  ThreadBrand initialBrand = ThreadBrand.brother,
+  String? currentCode,
+  int currentBrotherIndex = 20,
 }) {
-  final s = AppSettingsScope.stringsOf(context);
-  final cs = Theme.of(context).colorScheme;
-
-  return showDialog<BrotherThreadColor>(
+  return showDialog<ThreadSwatch>(
     context: context,
-    builder: (ctx) => Dialog(
+    builder: (ctx) => _ThreadColorPickerDialog(
+      initialBrand: initialBrand,
+      currentCode: currentCode,
+      currentBrotherIndex: currentBrotherIndex,
+    ),
+  );
+}
+
+class _ThreadColorPickerDialog extends StatefulWidget {
+  const _ThreadColorPickerDialog({
+    required this.initialBrand,
+    required this.currentCode,
+    required this.currentBrotherIndex,
+  });
+
+  final ThreadBrand initialBrand;
+  final String? currentCode;
+  final int currentBrotherIndex;
+
+  @override
+  State<_ThreadColorPickerDialog> createState() =>
+      _ThreadColorPickerDialogState();
+}
+
+class _ThreadColorPickerDialogState extends State<_ThreadColorPickerDialog> {
+  late ThreadBrand _brand;
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _brand = widget.initialBrand;
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppSettingsScope.stringsOf(context);
+    final cs = Theme.of(context).colorScheme;
+    final all = ThreadCharts.swatchesFor(_brand);
+    final q = _query.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? all
+        : all
+            .where((sw) =>
+                sw.code.toLowerCase().contains(q) ||
+                sw.name.toLowerCase().contains(q) ||
+                sw.hex.toLowerCase().contains(q))
+            .toList(growable: false);
+
+    return Dialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420, maxHeight: 480),
+        constraints: const BoxConstraints(maxWidth: 480, maxHeight: 540),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+              padding: const EdgeInsets.fromLTRB(16, 12, 10, 8),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      s.pickThreadColorTitle,
+                      s.threadPickerTitle,
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
@@ -42,50 +99,172 @@ Future<BrotherThreadColor?> showBrotherColorPickerDialog(
                   IconButton(
                     tooltip: s.closeButton,
                     icon: const Icon(Icons.close_rounded, size: 18),
-                    onPressed: () => Navigator.of(ctx).pop(),
+                    onPressed: () => Navigator.of(context).pop(),
                     visualDensity: VisualDensity.compact,
                   ),
                 ],
               ),
             ),
-            const Divider(height: 1),
-            Expanded(
-              child: GridView.builder(
-                padding: const EdgeInsets.all(12),
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 8,
-                  crossAxisSpacing: 6,
-                  mainAxisSpacing: 6,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: SegmentedButton<ThreadBrand>(
+                showSelectedIcon: false,
+                style: SegmentedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
-                itemCount: BrotherPalette.colors.length,
-                itemBuilder: (context, i) {
-                  final entry = BrotherPalette.colors[i];
-                  final selected = entry.index == currentIndex;
-                  return Tooltip(
-                    message: '#${entry.index} ${entry.name}',
-                    child: Material(
-                      color: Color(entry.argb),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(6),
-                        side: BorderSide(
-                          color: selected ? cs.primary : cs.outlineVariant,
-                          width: selected ? 2.5 : 1.0,
-                        ),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: () => Navigator.of(ctx).pop(entry),
-                      ),
+                segments: [
+                  ButtonSegment(
+                    value: ThreadBrand.brother,
+                    label: Text(
+                      s.threadBrandBrother,
+                      key: const ValueKey('thread_brand_brother'),
+                      style: const TextStyle(fontSize: 10.5),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                  );
-                },
+                  ),
+                  ButtonSegment(
+                    value: ThreadBrand.madeiraPolyneon,
+                    label: Text(
+                      s.threadBrandMadeira,
+                      key: const ValueKey('thread_brand_madeiraPolyneon'),
+                      style: const TextStyle(fontSize: 10.5),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  ButtonSegment(
+                    value: ThreadBrand.isacord40,
+                    label: Text(
+                      s.threadBrandIsacord,
+                      key: const ValueKey('thread_brand_isacord40'),
+                      style: const TextStyle(fontSize: 10.5),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                selected: {_brand},
+                onSelectionChanged: (set) => setState(() => _brand = set.first),
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+              child: TextField(
+                key: const ValueKey('thread_picker_search'),
+                controller: _searchCtrl,
+                onChanged: (v) => setState(() => _query = v),
+                style: const TextStyle(fontSize: 12),
+                decoration: InputDecoration(
+                  hintText: s.threadSearchHint,
+                  prefixIcon: const Icon(Icons.search_rounded, size: 16),
+                  suffixIcon: _query.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: const Icon(Icons.clear_rounded, size: 15),
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() => _query = '');
+                          },
+                        ),
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: filtered.isEmpty
+                  ? Center(
+                      child: Text(
+                        s.threadNoMatches,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  : GridView.builder(
+                      padding: const EdgeInsets.all(12),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 8,
+                        crossAxisSpacing: 6,
+                        mainAxisSpacing: 6,
+                      ),
+                      itemCount: filtered.length,
+                      itemBuilder: (context, i) {
+                        final entry = filtered[i];
+                        final selected = entry.brand == widget.initialBrand &&
+                            (widget.currentCode != null
+                                ? entry.code == widget.currentCode
+                                : entry.brand == ThreadBrand.brother &&
+                                    entry.code == '${widget.currentBrotherIndex}');
+                        final prefix = switch (entry.brand) {
+                          ThreadBrand.brother => '#',
+                          ThreadBrand.madeiraPolyneon => 'Madeira ',
+                          ThreadBrand.isacord40 => 'Isacord ',
+                        };
+                        return Tooltip(
+                          message:
+                              '$prefix${entry.code} · ${entry.name}\n${entry.hex}',
+                          child: Material(
+                            color: Color(entry.argb),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                              side: BorderSide(
+                                color: selected ? cs.primary : cs.outlineVariant,
+                                width: selected ? 2.5 : 1.0,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              key: ValueKey(
+                                'thread_swatch_${entry.brand.name}_${entry.code}',
+                              ),
+                              onTap: () => Navigator.of(context).pop(entry),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            if (_brand != ThreadBrand.brother)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainer,
+                  border: Border(top: BorderSide(color: cs.outlineVariant)),
+                ),
+                child: Text(
+                  s.threadPesFallbackNote,
+                  style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
+                ),
+              ),
           ],
         ),
       ),
-    ),
+    );
+  }
+}
+
+/// Opens a modal 64-color Brother PEC thread picker dialog (legacy wrapper).
+Future<BrotherThreadColor?> showBrotherColorPickerDialog(
+  BuildContext context, {
+  required int currentIndex,
+}) async {
+  final swatch = await showThreadColorPickerDialog(
+    context,
+    initialBrand: ThreadBrand.brother,
+    currentBrotherIndex: currentIndex,
   );
+  return swatch?.toBrotherFallback();
 }
 
 /// Right-top Wilcom-style Color-Object Sequence List showing every object in
@@ -266,12 +445,17 @@ class SequencePanel extends StatelessWidget {
                           strings: s,
                           onSelect: () => controller.selectObject(item.id),
                           onPickColor: () async {
-                            final chosen = await showBrotherColorPickerDialog(
+                            final chosen = await showThreadColorPickerDialog(
                               context,
-                              currentIndex: item.brotherIndex,
+                              initialBrand: item.threadBrand,
+                              currentCode: item.effectiveThreadCode,
+                              currentBrotherIndex: item.brotherIndex,
                             );
                             if (chosen != null) {
-                              controller.updateObjectColor(item.id, chosen);
+                              controller.updateObjectThreadSwatch(
+                                item.id,
+                                chosen,
+                              );
                             }
                           },
                           onMoveUp: index > 0
@@ -332,6 +516,14 @@ class _SequenceRow extends StatelessWidget {
         StitchType.runningStitch => strings.studioRunningShort,
       };
 
+  String _displayThreadLabel(StudioItem item) => switch (item.threadBrand) {
+        ThreadBrand.brother => '#${item.brotherIndex} ${item.brotherName}',
+        ThreadBrand.madeiraPolyneon =>
+          'Madeira ${item.effectiveThreadCode} · ${item.effectiveThreadName}',
+        ThreadBrand.isacord40 =>
+          'Isacord ${item.effectiveThreadCode} · ${item.effectiveThreadName}',
+      };
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -378,9 +570,9 @@ class _SequenceRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                    // Clickable Brother thread color swatch
+                    // Clickable multi-brand thread color swatch
                     Tooltip(
-                      message: '#${item.brotherIndex} ${item.brotherName}',
+                      message: _displayThreadLabel(item),
                       child: Material(
                         color: Color(item.argb),
                         shape: RoundedRectangleBorder(
@@ -406,7 +598,7 @@ class _SequenceRow extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            '#${item.brotherIndex} ${item.brotherName}',
+                            _displayThreadLabel(item),
                             style: TextStyle(
                               fontSize: compact ? 11 : 11.5,
                               fontWeight: FontWeight.w600,
@@ -418,6 +610,27 @@ class _SequenceRow extends StatelessWidget {
                           const SizedBox(height: 2),
                           Row(
                             children: [
+                              if (item.textMeta != null) ...[
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: cs.primaryContainer,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    'T',
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w800,
+                                      color: cs.onPrimaryContainer,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                              ],
                               Flexible(
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(

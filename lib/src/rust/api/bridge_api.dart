@@ -5,6 +5,7 @@
 
 import '../frb_generated.dart';
 import '../geom/boolean.dart';
+import '../geom/lettering.dart';
 import '../model/element.dart';
 import '../model/geometry.dart';
 import '../model/palette.dart';
@@ -135,4 +136,38 @@ Future<String> exportSvg({
 }) => RustLib.instance.api.crateApiBridgeApiExportSvg(
   objects: objects,
   label: label,
+);
+
+/// Generates clean closed vector polygons (with preserved interior counter holes)
+/// for straight or curved-arc embroidery lettering.
+Future<List<Polygon2D>> generateTextPolygons({
+  required String text,
+  required TextFontStyle fontStyle,
+  required double fontSizeMm,
+  required double letterSpacingMm,
+  required TextAlignment alignment,
+  required double arcAngleDeg,
+  required double arcRadiusMm,
+  required double originX,
+  required double originY,
+}) => RustLib.instance.api.crateApiBridgeApiGenerateTextPolygons(
+  text: text,
+  fontStyle: fontStyle,
+  fontSizeMm: fontSizeMm,
+  letterSpacingMm: letterSpacingMm,
+  alignment: alignment,
+  arcAngleDeg: arcAngleDeg,
+  arcRadiusMm: arcRadiusMm,
+  originX: originX,
+  originY: originY,
+);
+
+/// Automatically converts thin closed vector outlines, annular rings, elongated
+/// ink ribbons, or open polylines into two-rail Satin Columns with corner rungs.
+SatinRails? autoConvertToSatin({
+  required List<Polygon2D> polygons,
+  required double satinWidthMm,
+}) => RustLib.instance.api.crateApiBridgeApiAutoConvertToSatin(
+  polygons: polygons,
+  satinWidthMm: satinWidthMm,
 );

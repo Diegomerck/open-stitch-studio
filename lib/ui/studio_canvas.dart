@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../exporters/brother_palette.dart';
+import '../l10n/app_strings.dart';
+import '../src/rust/geom/lettering.dart';
 import '../src/rust/model/element.dart';
 import '../src/rust/model/geometry.dart';
 import '../src/rust/model/stitch_plan.dart';
@@ -15,6 +17,7 @@ import '../studio/bezier_path.dart';
 import '../studio/snap_engine.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
+import '../studio/text_lettering.dart';
 import 'app_settings.dart';
 import 'sequence_panel.dart';
 
@@ -298,6 +301,11 @@ class _StudioCanvasState extends State<StudioCanvas> {
   bool _isDraggingBezierHandle = false;
   Offset? _bezierDownLocal;
   bool _isHoveringBezierClose = false;
+  bool _isDraggingAngleGizmo = false;
+  String? _angleGizmoObjectId;
+  Point2D? _angleGizmoCenterDesignMm;
+  bool _textDialogOpen = false;
+  bool _suppressNextCanvasPointerDown = false;
   List<SmartGuideLine> _activeSmartGuides = const [];
   Point2D? _activeSnapIndicatorDesignMm;
   bool _isTranslatingSelected = false;
@@ -871,7 +879,66 @@ class _StudioCanvasState extends State<StudioCanvas> {
     return bestRef;
   }
 
+  ({String objectId, Point2D center, Offset pA, Offset pB, double angleDeg})?
+      _activeAngleGizmo(_StudioViewport vp) {
+    final c = widget.controller;
+    if (c.workspaceMode != StudioWorkspaceMode.stitch ||
+        c.activeTool != StudioTool.select) {
+      return null;
+    }
+    final item = c.singleSelectedItem;
+    if (item == null || item.locked) return null;
+    if (item.stitchType != StitchType.tatamiFill &&
+        item.stitchType != StitchType.tatamiWithOutline) {
+      return null;
+    }
+    final transformed = c.visibleTransformedObjects
+        .where((o) => o.id == item.id)
+        .firstOrNull;
+    if (transformed == null) return null;
+    final b = objectBounds(transformed);
+    final cx = (b.minX + b.maxX) * 0.5;
+    final cy = (b.minY + b.maxY) * 0.5;
+    final centerPx = vp.designMmToScreen(cx, cy);
+    final halfPx = (math.min(b.maxX - b.minX, b.maxY - b.minY) * vp.pxPerMm * 0.36)
+        .clamp(22.0, 56.0);
+    final rad = item.baseObject.params.angleDeg * math.pi / 180.0;
+    final dx = math.cos(rad) * halfPx;
+    final dy = math.sin(rad) * halfPx;
+    return (
+      objectId: item.id,
+      center: Point2D(x: cx, y: cy),
+      pA: Offset(centerPx.dx - dx, centerPx.dy - dy),
+      pB: Offset(centerPx.dx + dx, centerPx.dy + dy),
+      angleDeg: item.baseObject.params.angleDeg,
+    );
+  }
+
+  Future<void> _openTextComposerDialog(Point2D originDesignMm) async {
+    if (_textDialogOpen) return;
+    _textDialogOpen = true;
+    try {
+      final s = AppSettingsScope.stringsOf(context);
+      final result = await showDialog<StudioTextMeta>(
+        context: context,
+        builder: (ctx) => _TextComposerDialog(
+          initialOrigin: originDesignMm,
+          strings: s,
+        ),
+      );
+      if (result != null && mounted) {
+        await widget.controller.createTextObject(result);
+      }
+    } finally {
+      _textDialogOpen = false;
+    }
+  }
+
   void _handlePointerDown(PointerDownEvent event, Size size) {
+    if (_suppressNextCanvasPointerDown) {
+      _suppressNextCanvasPointerDown = false;
+      return;
+    }
     widget.onCanvasPointerDown?.call();
     final vp = _computeViewport(size);
     final c = widget.controller;
@@ -1052,7 +1119,25 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (tool == StudioTool.drawText) {
+      final mm = vp.screenToDesignMm(event.localPosition);
+      _openTextComposerDialog(Point2D(x: mm.dx, y: mm.dy));
+      return;
+    }
+
     if (tool == StudioTool.select) {
+      final gizmo = _activeAngleGizmo(vp);
+      if (gizmo != null) {
+        if ((event.localPosition - gizmo.pA).distance <= 10.0 ||
+            (event.localPosition - gizmo.pB).distance <= 10.0) {
+          _isDraggingAngleGizmo = true;
+          _angleGizmoObjectId = gizmo.objectId;
+          _angleGizmoCenterDesignMm = gizmo.center;
+          c.beginAngleEdit();
+          setState(() {});
+          return;
+        }
+      }
       _isDraggingDesign = true;
       _dragMovedDesign = false;
       _isTranslatingSelected = false;
@@ -1173,6 +1258,28 @@ class _StudioCanvasState extends State<StudioCanvas> {
     if (tool == StudioTool.eraser) {
       setState(() => _eraserHoverLocal = event.localPosition);
       _eraseAt(event.localPosition, vp, connectFromLast: true);
+      return;
+    }
+
+    if (_isDraggingAngleGizmo &&
+        _angleGizmoObjectId != null &&
+        _angleGizmoCenterDesignMm != null) {
+      final centerPx = vp.designMmToScreen(
+        _angleGizmoCenterDesignMm!.x,
+        _angleGizmoCenterDesignMm!.y,
+      );
+      final d = event.localPosition - centerPx;
+      if (d.distance >= 4.0) {
+        var deg = math.atan2(d.dy, d.dx) * 180.0 / math.pi;
+        if (deg < 0) deg += 180.0;
+        if (deg >= 180.0) deg -= 180.0;
+        c.updateObjectAngle(
+          _angleGizmoObjectId!,
+          deg.roundToDouble().clamp(0.0, 180.0),
+          immediate: false,
+          recordUndo: false,
+        );
+      }
       return;
     }
 
@@ -1450,6 +1557,15 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (_isDraggingAngleGizmo) {
+      _isDraggingAngleGizmo = false;
+      _angleGizmoObjectId = null;
+      _angleGizmoCenterDesignMm = null;
+      c.endAngleEdit();
+      setState(() {});
+      return;
+    }
+
     if (_isDraggingDesign) {
       final wasDrag = _dragMovedDesign;
       final wasTranslating = _isTranslatingSelected;
@@ -1491,6 +1607,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
     if (_isDraggingNode && _nodeDragStarted) {
       c.endNodeDrag();
     }
+    if (_isDraggingAngleGizmo) {
+      c.endAngleEdit();
+    }
     if (_isDraggingDesign && _dragMovedDesign) {
       if (_isTranslatingSelected) {
         c.endObjectTranslate();
@@ -1525,6 +1644,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
     _shapeCurrentDesignMm = null;
     _isDraggingBezierHandle = false;
     _bezierDownLocal = null;
+    _isDraggingAngleGizmo = false;
+    _angleGizmoObjectId = null;
+    _angleGizmoCenterDesignMm = null;
     if (hadPan) {
       setState(() {});
     }
@@ -1896,6 +2018,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                           trueView: c.trueView,
                                           showJumps: c.showJumps,
                                           showNeedleDrops: c.showNeedleDrops,
+                                          angleGizmo: _activeAngleGizmo(vp),
+                                          draggingAngleGizmo:
+                                              _isDraggingAngleGizmo,
                                         ),
                                       ),
                                     ),
@@ -1905,7 +2030,8 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                         !c.isBusy &&
                                         !c.isDrawingTool &&
                                         !c.isBezierTool &&
-                                        !c.isVectorShapeTool)
+                                        !c.isVectorShapeTool &&
+                                        c.activeTool != StudioTool.drawText)
                                       Center(
                                         child: Card(
                                           elevation: 2,
@@ -1988,6 +2114,88 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                             ),
                                           ),
                                         ),
+                                      ),
+
+                                    // Text / Lettering tool HUD (T)
+                                    if (c.activeTool == StudioTool.drawText)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Listener(
+                                            onPointerDown: (_) =>
+                                                _suppressNextCanvasPointerDown =
+                                                    true,
+                                            child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: cs.surface.withValues(
+                                                alpha: 0.94,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: cs.primary,
+                                              ),
+                                            ),
+                                            child: Wrap(
+                                              spacing: 8,
+                                              runSpacing: 4,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Icon(
+                                                  Icons.text_fields_rounded,
+                                                  size: 15,
+                                                  color: cs.primary,
+                                                ),
+                                                Text(
+                                                  s.textToolHudHint,
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: cs.onSurface,
+                                                  ),
+                                                ),
+                                                FilledButton.tonalIcon(
+                                                  key: const ValueKey(
+                                                    'canvas_insert_text_btn',
+                                                  ),
+                                                  onPressed: () =>
+                                                      _openTextComposerDialog(
+                                                    const Point2D(x: 0, y: 0),
+                                                  ),
+                                                  icon: const Icon(
+                                                    Icons.add_rounded,
+                                                    size: 14,
+                                                  ),
+                                                  label: Text(
+                                                    s.insertTextButton,
+                                                    style: const TextStyle(
+                                                      fontSize: 10.5,
+                                                    ),
+                                                  ),
+                                                  style: FilledButton.styleFrom(
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    minimumSize:
+                                                        const Size(0, 24),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                       ),
 
                                     // Vector shape primitive HUD (U / O / P)
@@ -2836,6 +3044,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
             : _hoveredSegmentTarget != null
                 ? SystemMouseCursors.click
                 : SystemMouseCursors.precise,
+      StudioTool.drawText => SystemMouseCursors.text,
       StudioTool.drawRunning ||
       StudioTool.drawSatin ||
       StudioTool.drawTatami ||
@@ -3093,6 +3302,8 @@ class _StudioCanvasPainter extends CustomPainter {
     required this.trueView,
     required this.showJumps,
     required this.showNeedleDrops,
+    this.angleGizmo,
+    this.draggingAngleGizmo = false,
   }) : super(repaint: simulatorVisible ? simulatorStitchNotifier : null);
 
   final _StudioViewport viewport;
@@ -3134,6 +3345,9 @@ class _StudioCanvasPainter extends CustomPainter {
   final bool trueView;
   final bool showJumps;
   final bool showNeedleDrops;
+  final ({String objectId, Point2D center, Offset pA, Offset pB, double angleDeg})?
+      angleGizmo;
+  final bool draggingAngleGizmo;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -3444,7 +3658,18 @@ class _StudioCanvasPainter extends CustomPainter {
           _drawPolyline(canvas, sr.railB, haloPaint, closed: false);
           _drawPolyline(canvas, sr.railB, linePaint, closed: false);
           for (final rung in sr.rungs) {
-            _drawPolyline(canvas, rung.points, linePaint, closed: false);
+            final rungHalo = Paint()
+              ..color = Colors.white.withValues(alpha: 0.78)
+              ..strokeWidth = 3.2
+              ..style = PaintingStyle.stroke
+              ..strokeCap = StrokeCap.round;
+            final rungPaint = Paint()
+              ..color = const Color(0xFFF59E0B)
+              ..strokeWidth = 1.8
+              ..style = PaintingStyle.stroke
+              ..strokeCap = StrokeCap.round;
+            _drawPolyline(canvas, rung.points, rungHalo, closed: false);
+            _drawPolyline(canvas, rung.points, rungPaint, closed: false);
           }
           if (showNodes) {
             final stepA = nodeDisplayStep(sr.railA.length);
@@ -3626,6 +3851,62 @@ class _StudioCanvasPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.4,
       );
+    }
+
+    // 10. Interactive Variable Stitch Angle Gizmo (Bordado mode, single Tatami)
+    final gizmo = angleGizmo;
+    if (gizmo != null) {
+      final halo = Paint()
+        ..color = Colors.white.withValues(alpha: 0.85)
+        ..strokeWidth = 4.0
+        ..strokeCap = StrokeCap.round;
+      final line = Paint()
+        ..color = const Color(0xFF0D9488)
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(gizmo.pA, gizmo.pB, halo);
+      canvas.drawLine(gizmo.pA, gizmo.pB, line);
+      for (final p in [gizmo.pA, gizmo.pB]) {
+        canvas.drawCircle(p, 6.0, Paint()..color = Colors.white);
+        canvas.drawCircle(
+          p,
+          6.0,
+          Paint()
+            ..color = const Color(0xFF0D9488)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0,
+        );
+        canvas.drawCircle(
+          p,
+          draggingAngleGizmo ? 3.2 : 2.2,
+          Paint()..color = const Color(0xFF0D9488),
+        );
+      }
+      final mid = Offset(
+        (gizmo.pA.dx + gizmo.pB.dx) * 0.5,
+        (gizmo.pA.dy + gizmo.pB.dy) * 0.5,
+      );
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '${gizmo.angleDeg.round()}°',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final pill = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(mid.dx, mid.dy - 14),
+          width: tp.width + 10,
+          height: tp.height + 4,
+        ),
+        const Radius.circular(4),
+      );
+      canvas.drawRRect(pill, Paint()..color = const Color(0xDD0F172A));
+      tp.paint(canvas, Offset(mid.dx - tp.width * 0.5, mid.dy - 14 - tp.height * 0.5));
     }
   }
 
@@ -4385,6 +4666,244 @@ class _StudioCanvasPainter extends CustomPainter {
         oldDelegate.simulatorStitchNotifier != simulatorStitchNotifier ||
         oldDelegate.trueView != trueView ||
         oldDelegate.showJumps != showJumps ||
-        oldDelegate.showNeedleDrops != showNeedleDrops;
+        oldDelegate.showNeedleDrops != showNeedleDrops ||
+        oldDelegate.angleGizmo?.angleDeg != angleGizmo?.angleDeg ||
+        oldDelegate.angleGizmo?.pA != angleGizmo?.pA ||
+        oldDelegate.draggingAngleGizmo != draggingAngleGizmo;
+  }
+}
+
+/// Modal composer dialog opened when placing lettering with the Text tool (`T`).
+class _TextComposerDialog extends StatefulWidget {
+  const _TextComposerDialog({
+    required this.initialOrigin,
+    required this.strings,
+  });
+
+  final Point2D initialOrigin;
+  final AppStrings strings;
+
+  @override
+  State<_TextComposerDialog> createState() => _TextComposerDialogState();
+}
+
+class _TextComposerDialogState extends State<_TextComposerDialog> {
+  final TextEditingController _textCtrl = TextEditingController(text: 'STUDIO');
+  TextFontStyle _fontStyle = TextFontStyle.blockBold;
+  double _fontSizeMm = 12.0;
+  double _letterSpacingMm = 0.8;
+  TextAlignment _alignment = TextAlignment.center;
+  double _arcAngleDeg = 0.0;
+  double _arcRadiusMm = 40.0;
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final text = _textCtrl.text;
+    if (text.trim().isEmpty) return;
+    Navigator.of(context).pop(
+      StudioTextMeta(
+        text: text,
+        fontStyle: _fontStyle,
+        fontSizeMm: _fontSizeMm,
+        letterSpacingMm: _letterSpacingMm,
+        alignment: _alignment,
+        arcAngleDeg: _arcAngleDeg,
+        arcRadiusMm: _arcRadiusMm,
+        originX: widget.initialOrigin.x,
+        originY: widget.initialOrigin.y,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.strings;
+    final cs = Theme.of(context).colorScheme;
+
+    return AlertDialog(
+      key: const ValueKey('text_composer_dialog'),
+      title: Row(
+        children: [
+          Icon(Icons.text_fields_rounded, color: cs.primary, size: 20),
+          const SizedBox(width: 8),
+          Expanded(child: Text(s.textComposerTitle)),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                key: const ValueKey('text_composer_input'),
+                controller: _textCtrl,
+                autofocus: true,
+                maxLines: 3,
+                minLines: 1,
+                decoration: InputDecoration(
+                  labelText: s.textInputLabel,
+                  hintText: s.textInputHint,
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+                onSubmitted: (_) => _submit(),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                s.textFontStyleLabel,
+                style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+              ),
+              const SizedBox(height: 4),
+              SegmentedButton<TextFontStyle>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(
+                    value: TextFontStyle.blockSans,
+                    label: Text(s.textFontBlockSans, style: const TextStyle(fontSize: 11)),
+                  ),
+                  ButtonSegment(
+                    value: TextFontStyle.blockBold,
+                    label: Text(s.textFontBlockBold, style: const TextStyle(fontSize: 11)),
+                  ),
+                  ButtonSegment(
+                    value: TextFontStyle.serif,
+                    label: Text(s.textFontSerif, style: const TextStyle(fontSize: 11)),
+                  ),
+                ],
+                selected: {_fontStyle},
+                onSelectionChanged: (set) =>
+                    setState(() => _fontStyle = set.first),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(s.textSizeMmLabel, style: const TextStyle(fontSize: 11.5)),
+                  Text(
+                    '${_fontSizeMm.toStringAsFixed(1)} mm',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: cs.primary,
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                value: _fontSizeMm,
+                min: 4.0,
+                max: 60.0,
+                divisions: 56,
+                onChanged: (v) => setState(() => _fontSizeMm = v),
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(s.textLetterSpacingLabel, style: const TextStyle(fontSize: 11.5)),
+                  Text(
+                    '${_letterSpacingMm.toStringAsFixed(1)} mm',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: cs.primary,
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                value: _letterSpacingMm,
+                min: -1.0,
+                max: 10.0,
+                divisions: 44,
+                onChanged: (v) => setState(() => _letterSpacingMm = v),
+              ),
+              SegmentedButton<TextAlignment>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(
+                    value: TextAlignment.left,
+                    label: Text(s.textAlignLeft, style: const TextStyle(fontSize: 11)),
+                  ),
+                  ButtonSegment(
+                    value: TextAlignment.center,
+                    label: Text(s.textAlignCenter, style: const TextStyle(fontSize: 11)),
+                  ),
+                  ButtonSegment(
+                    value: TextAlignment.right,
+                    label: Text(s.textAlignRight, style: const TextStyle(fontSize: 11)),
+                  ),
+                ],
+                selected: {_alignment},
+                onSelectionChanged: (set) =>
+                    setState(() => _alignment = set.first),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(s.textArcAngleLabel, style: const TextStyle(fontSize: 11.5)),
+                  Text(
+                    '${_arcAngleDeg.round()}°',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: cs.primary,
+                    ),
+                  ),
+                ],
+              ),
+              Slider(
+                value: _arcAngleDeg,
+                min: -180.0,
+                max: 180.0,
+                divisions: 72,
+                onChanged: (v) => setState(() => _arcAngleDeg = v),
+              ),
+              if (_arcAngleDeg.abs() >= 0.5) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(s.textArcRadiusLabel, style: const TextStyle(fontSize: 11.5)),
+                    Text(
+                      '${_arcRadiusMm.round()} mm',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: _arcRadiusMm,
+                  min: 12.0,
+                  max: 150.0,
+                  divisions: 69,
+                  onChanged: (v) => setState(() => _arcRadiusMm = v),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(s.actionCancel),
+        ),
+        FilledButton(
+          key: const ValueKey('text_composer_submit'),
+          onPressed: _submit,
+          child: Text(s.textInsertConfirm),
+        ),
+      ],
+    );
   }
 }

@@ -12,6 +12,7 @@ import 'frb_generated.dart';
 import 'frb_generated.io.dart'
     if (dart.library.js_interop) 'frb_generated.web.dart';
 import 'geom/boolean.dart';
+import 'geom/lettering.dart';
 import 'model/element.dart';
 import 'model/geometry.dart';
 import 'model/palette.dart';
@@ -74,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1085862991;
+  int get rustContentHash => -663261020;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -86,6 +87,11 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
+  SatinRails? crateApiBridgeApiAutoConvertToSatin({
+    required List<Polygon2D> polygons,
+    required double satinWidthMm,
+  });
+
   List<String> crateApiBridgeApiAutorouteObjectOrder({
     required List<StudioObject> objects,
   });
@@ -133,6 +139,18 @@ abstract class RustLibApi extends BaseApi {
     required MachineConfig machine,
   });
 
+  Future<List<Polygon2D>> crateApiBridgeApiGenerateTextPolygons({
+    required String text,
+    required TextFontStyle fontStyle,
+    required double fontSizeMm,
+    required double letterSpacingMm,
+    required TextAlignment alignment,
+    required double arcAngleDeg,
+    required double arcRadiusMm,
+    required double originX,
+    required double originY,
+  });
+
   Future<VectorDocument> crateApiBridgeApiImportSvg({
     required String svgText,
     required double targetWidthMm,
@@ -166,6 +184,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
+  SatinRails? crateApiBridgeApiAutoConvertToSatin({
+    required List<Polygon2D> polygons,
+    required double satinWidthMm,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_polygon_2_d(polygons, serializer);
+          sse_encode_f_64(satinWidthMm, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_satin_rails,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiBridgeApiAutoConvertToSatinConstMeta,
+        argValues: [polygons, satinWidthMm],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBridgeApiAutoConvertToSatinConstMeta =>
+      const TaskConstMeta(
+        debugName: "auto_convert_to_satin",
+        argNames: ["polygons", "satinWidthMm"],
+      );
+
+  @override
   List<String> crateApiBridgeApiAutorouteObjectOrder({
     required List<StudioObject> objects,
   }) {
@@ -174,7 +222,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_studio_object(objects, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_String,
@@ -209,7 +257,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 2,
+            funcId: 3,
             port: port_,
           );
         },
@@ -248,7 +296,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 3,
+            funcId: 4,
             port: port_,
           );
         },
@@ -286,7 +334,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 5,
             port: port_,
           );
         },
@@ -324,7 +372,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 6,
             port: port_,
           );
         },
@@ -358,7 +406,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 7,
             port: port_,
           );
         },
@@ -392,7 +440,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 8,
             port: port_,
           );
         },
@@ -429,7 +477,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 9,
             port: port_,
           );
         },
@@ -451,6 +499,75 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<Polygon2D>> crateApiBridgeApiGenerateTextPolygons({
+    required String text,
+    required TextFontStyle fontStyle,
+    required double fontSizeMm,
+    required double letterSpacingMm,
+    required TextAlignment alignment,
+    required double arcAngleDeg,
+    required double arcRadiusMm,
+    required double originX,
+    required double originY,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(text, serializer);
+          sse_encode_text_font_style(fontStyle, serializer);
+          sse_encode_f_64(fontSizeMm, serializer);
+          sse_encode_f_64(letterSpacingMm, serializer);
+          sse_encode_text_alignment(alignment, serializer);
+          sse_encode_f_64(arcAngleDeg, serializer);
+          sse_encode_f_64(arcRadiusMm, serializer);
+          sse_encode_f_64(originX, serializer);
+          sse_encode_f_64(originY, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_polygon_2_d,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiBridgeApiGenerateTextPolygonsConstMeta,
+        argValues: [
+          text,
+          fontStyle,
+          fontSizeMm,
+          letterSpacingMm,
+          alignment,
+          arcAngleDeg,
+          arcRadiusMm,
+          originX,
+          originY,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBridgeApiGenerateTextPolygonsConstMeta =>
+      const TaskConstMeta(
+        debugName: "generate_text_polygons",
+        argNames: [
+          "text",
+          "fontStyle",
+          "fontSizeMm",
+          "letterSpacingMm",
+          "alignment",
+          "arcAngleDeg",
+          "arcRadiusMm",
+          "originX",
+          "originY",
+        ],
+      );
+
+  @override
   Future<VectorDocument> crateApiBridgeApiImportSvg({
     required String svgText,
     required double targetWidthMm,
@@ -464,7 +581,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 11,
             port: port_,
           );
         },
@@ -497,7 +614,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_8(r, serializer);
           sse_encode_u_8(g, serializer);
           sse_encode_u_8(b, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 10)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_brother_color_match,
@@ -522,7 +639,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -549,7 +666,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_polygon_2_d(polygons, serializer);
           sse_encode_f_64(toleranceMm, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_polygon_2_d,
@@ -582,7 +699,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 15,
             port: port_,
           );
         },
@@ -1049,6 +1166,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       strokeColorIndex: dco_decode_opt_box_autoadd_u_8(arr[13]),
       strokeWidthMm: dco_decode_f_64(arr[14]),
     );
+  }
+
+  @protected
+  TextAlignment dco_decode_text_alignment(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return TextAlignment.values[raw as int];
+  }
+
+  @protected
+  TextFontStyle dco_decode_text_font_style(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return TextFontStyle.values[raw as int];
   }
 
   @protected
@@ -1760,6 +1889,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  TextAlignment sse_decode_text_alignment(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return TextAlignment.values[inner];
+  }
+
+  @protected
+  TextFontStyle sse_decode_text_font_style(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return TextFontStyle.values[inner];
+  }
+
+  @protected
   TraceClusteringMode sse_decode_trace_clustering_mode(
     SseDeserializer deserializer,
   ) {
@@ -2390,6 +2533,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.hasFill, serializer);
     sse_encode_opt_box_autoadd_u_8(self.strokeColorIndex, serializer);
     sse_encode_f_64(self.strokeWidthMm, serializer);
+  }
+
+  @protected
+  void sse_encode_text_alignment(TextAlignment self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_text_font_style(
+    TextFontStyle self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

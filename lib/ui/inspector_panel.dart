@@ -4,12 +4,16 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../exporters/brother_palette.dart';
+import '../exporters/thread_charts.dart';
 import '../l10n/app_strings.dart';
 import '../src/rust/geom/boolean.dart';
+import '../src/rust/geom/lettering.dart';
 import '../src/rust/model/element.dart';
 import '../src/rust/trace/vtracer_engine.dart';
+import '../studio/fabric_presets.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
+import '../studio/text_lettering.dart';
 import 'app_settings.dart';
 import 'sequence_panel.dart';
 
@@ -184,7 +188,17 @@ class _InspectorPanelState extends State<InspectorPanel> {
                         _buildGlobalTraceSection(context, c, s),
                         const SizedBox(height: 10),
                         _buildDocumentSizingSection(context, c, s),
+                        const SizedBox(height: 10),
+                        _ThreadChartColorwaysCard(controller: c, strings: s),
                       ] else if (selected.length == 1) ...[
+                        if (selected.first.textMeta != null) ...[
+                          _TextLetteringSection(
+                            controller: c,
+                            item: selected.first,
+                            strings: s,
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                         _buildVectorSingleObjectSection(
                           context,
                           c,
@@ -204,8 +218,39 @@ class _InspectorPanelState extends State<InspectorPanel> {
                       if (selected.isEmpty) ...[
                         _buildStitchSummarySection(context, c, s),
                         const SizedBox(height: 10),
+                        _FabricPresetCard(
+                          activePresetId: c.activeFabricPresetId,
+                          selectedOnly: false,
+                          enabled: c.activeItems.isNotEmpty && !c.isBusy,
+                          strings: s,
+                          onSelect: (id) {
+                            c.applyFabricPreset(id, selectedOnly: false);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  s.fabricPresetAppliedMessage(
+                                    s.fabricPresetLabel(id.name),
+                                  ),
+                                ),
+                                behavior: SnackBarBehavior.floating,
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        _ThreadChartColorwaysCard(controller: c, strings: s),
+                        const SizedBox(height: 10),
                         _buildDocumentSizingSection(context, c, s),
                       ] else if (selected.length == 1) ...[
+                        if (selected.first.textMeta != null) ...[
+                          _TextLetteringSection(
+                            controller: c,
+                            item: selected.first,
+                            strings: s,
+                          ),
+                          const SizedBox(height: 10),
+                        ],
                         _buildSingleObjectSection(
                           context,
                           c,
@@ -639,12 +684,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: () async {
-              final chosen = await showBrotherColorPickerDialog(
+              final chosen = await showThreadColorPickerDialog(
                 context,
-                currentIndex: item.brotherIndex,
+                initialBrand: item.threadBrand,
+                currentCode: item.effectiveThreadCode,
+                currentBrotherIndex: item.brotherIndex,
               );
               if (chosen != null) {
-                c.updateObjectColor(item.id, chosen);
+                c.updateObjectThreadSwatch(item.id, chosen);
               }
             },
             child: const SizedBox(width: 24, height: 18),
@@ -653,7 +700,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
       ),
       children: [
         Text(
-          '#${item.brotherIndex} ${item.brotherName}',
+          item.threadBrand == ThreadBrand.brother
+              ? '#${item.brotherIndex} ${item.brotherName}'
+              : '${item.threadBrand == ThreadBrand.madeiraPolyneon ? 'Madeira' : 'Isacord'} ${item.effectiveThreadCode} · ${item.effectiveThreadName}',
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w700,
@@ -718,13 +767,16 @@ class _InspectorPanelState extends State<InspectorPanel> {
           s,
           enabled: !item.locked && !c.isBusy,
           hasFill: item.hasFill,
+          fillBrand: item.threadBrand,
+          fillCode: item.effectiveThreadCode,
           fillBrotherIndex: item.brotherIndex,
           fillColorArgb: item.argb,
-          fillColorName: item.brotherName,
+          fillColorName: item.effectiveThreadName,
           strokeColorIndex: item.strokeColorIndex,
           strokeWidthMm: item.strokeWidthMm,
           onToggleFill: (v) => c.updateObjectFillEnabled(item.id, v),
-          onPickFillColor: (chosen) => c.updateObjectColor(item.id, chosen),
+          onPickFillColor: (chosen) =>
+              c.updateObjectThreadSwatch(item.id, chosen),
           onToggleStroke: (v) {
             if (v) {
               c.updateObjectStroke(
@@ -827,13 +879,15 @@ class _InspectorPanelState extends State<InspectorPanel> {
     AppStrings s, {
     required bool enabled,
     required bool hasFill,
+    required ThreadBrand fillBrand,
+    required String fillCode,
     required int fillBrotherIndex,
     required int fillColorArgb,
     required String fillColorName,
     required int? strokeColorIndex,
     required double strokeWidthMm,
     required ValueChanged<bool> onToggleFill,
-    required ValueChanged<BrotherThreadColor> onPickFillColor,
+    required ValueChanged<ThreadSwatch> onPickFillColor,
     required ValueChanged<bool> onToggleStroke,
     required ValueChanged<BrotherThreadColor> onPickStrokeColor,
     required ValueChanged<double> onStrokeWidthChanged,
@@ -879,9 +933,11 @@ class _InspectorPanelState extends State<InspectorPanel> {
                   onTap: !enabled
                       ? null
                       : () async {
-                          final chosen = await showBrotherColorPickerDialog(
+                          final chosen = await showThreadColorPickerDialog(
                             context,
-                            currentIndex: fillBrotherIndex,
+                            initialBrand: fillBrand,
+                            currentCode: fillCode,
+                            currentBrotherIndex: fillBrotherIndex,
                           );
                           if (chosen != null) {
                             onPickFillColor(chosen);
@@ -1196,12 +1252,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
               ),
             OutlinedButton.icon(
               onPressed: () async {
-                final chosen = await showBrotherColorPickerDialog(
+                final chosen = await showThreadColorPickerDialog(
                   context,
-                  currentIndex: selected.first.brotherIndex,
+                  initialBrand: selected.first.threadBrand,
+                  currentCode: selected.first.effectiveThreadCode,
+                  currentBrotherIndex: selected.first.brotherIndex,
                 );
                 if (chosen != null) {
-                  c.batchUpdateSelectedColor(chosen);
+                  c.batchUpdateSelectedThreadSwatch(chosen);
                 }
               },
               icon: const Icon(Icons.palette_outlined, size: 14),
@@ -1261,13 +1319,15 @@ class _InspectorPanelState extends State<InspectorPanel> {
           s,
           enabled: hasUnlocked,
           hasFill: selected.first.hasFill,
+          fillBrand: selected.first.threadBrand,
+          fillCode: selected.first.effectiveThreadCode,
           fillBrotherIndex: selected.first.brotherIndex,
           fillColorArgb: selected.first.argb,
-          fillColorName: selected.first.brotherName,
+          fillColorName: selected.first.effectiveThreadName,
           strokeColorIndex: selected.first.strokeColorIndex,
           strokeWidthMm: selected.first.strokeWidthMm,
           onToggleFill: c.batchUpdateSelectedFillEnabled,
-          onPickFillColor: c.batchUpdateSelectedColor,
+          onPickFillColor: c.batchUpdateSelectedThreadSwatch,
           onToggleStroke: (v) {
             if (v) {
               c.batchUpdateSelectedStroke(
@@ -1323,12 +1383,14 @@ class _InspectorPanelState extends State<InspectorPanel> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: () async {
-              final chosen = await showBrotherColorPickerDialog(
+              final chosen = await showThreadColorPickerDialog(
                 context,
-                currentIndex: item.brotherIndex,
+                initialBrand: item.threadBrand,
+                currentCode: item.effectiveThreadCode,
+                currentBrotherIndex: item.brotherIndex,
               );
               if (chosen != null) {
-                c.updateObjectColor(item.id, chosen);
+                c.updateObjectThreadSwatch(item.id, chosen);
               }
             },
             child: const SizedBox(width: 24, height: 18),
@@ -1337,7 +1399,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
       ),
       children: [
         Text(
-          '#${item.brotherIndex} ${item.brotherName}',
+          item.threadBrand == ThreadBrand.brother
+              ? '#${item.brotherIndex} ${item.brotherName}'
+              : '${item.threadBrand == ThreadBrand.madeiraPolyneon ? 'Madeira' : 'Isacord'} ${item.effectiveThreadCode} · ${item.effectiveThreadName}',
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w700,
@@ -1355,9 +1419,9 @@ class _InspectorPanelState extends State<InspectorPanel> {
           strings: s,
           onChanged: (t) => c.updateObjectStitchType(item.id, t),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
 
-        // Context-specific stitch parameters
+        // Context-specific stitch parameters (angle presets stay above the fold)
         if (item.stitchType == StitchType.tatamiFill ||
             item.stitchType == StitchType.tatamiWithOutline) ...[
           _StitchAngleControl(
@@ -1365,14 +1429,70 @@ class _InspectorPanelState extends State<InspectorPanel> {
             tooltip: s.stitchAngleTooltip,
             value: p.angleDeg,
             strings: s,
-            onChanged: (v) =>
-                c.updateObjectParams(item.id, copyStitchParams(p, angleDeg: v)),
-            onPresetSelected: (v) => c.updateObjectParams(
+            onChangeStart: c.beginAngleEdit,
+            onChanged: (v) => c.updateObjectAngle(
               item.id,
-              copyStitchParams(p, angleDeg: v),
+              v,
+              immediate: false,
+              recordUndo: false,
+            ),
+            onChangeEnd: c.endAngleEdit,
+            onPresetSelected: (v) => c.updateObjectAngle(
+              item.id,
+              v,
               immediate: true,
             ),
           ),
+          const SizedBox(height: 6),
+          Tooltip(
+            message: s.convertToSatinTooltip,
+            child: FilledButton.tonalIcon(
+              key: const ValueKey('convert_to_satin_button'),
+              onPressed: item.locked || c.isBusy
+                  ? null
+                  : () async {
+                      final ok = await c.convertSelectedToSatinColumn();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? s.convertToSatinSuccess
+                                : s.convertToSatinFailed,
+                          ),
+                          behavior: SnackBarBehavior.floating,
+                          duration: const Duration(seconds: 2),
+                        ),
+                      );
+                    },
+              icon: const Icon(Icons.line_weight_rounded, size: 15),
+              label: Text(
+                s.convertToSatinButton,
+                style: const TextStyle(fontSize: 11),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          _FabricPresetChipsInline(
+            activePresetId: item.fabricPresetId,
+            enabled: !item.locked && !c.isBusy,
+            strings: s,
+            onSelect: (id) {
+              c.applyFabricPreset(id, selectedOnly: true);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    s.fabricPresetAppliedMessage(s.fabricPresetLabel(id.name)),
+                  ),
+                  behavior: SnackBarBehavior.floating,
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 8),
           _LabeledSlider(
             label: s.rowDensity,
             tooltip: s.rowDensityTooltip,
@@ -1599,7 +1719,73 @@ class _InspectorPanelState extends State<InspectorPanel> {
               immediate: true,
             ),
           ),
+          if (item.baseObject.satinRails != null) ...[
+            const SizedBox(height: 6),
+            Tooltip(
+              message: s.addSatinRungTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('add_satin_rung_button'),
+                onPressed: item.locked || c.isBusy
+                    ? null
+                    : () => c.addSatinAngleRung(item.id),
+                icon: const Icon(Icons.add_road_rounded, size: 15),
+                label: Text(
+                  s.addSatinRungButton,
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          _FabricPresetChipsInline(
+            activePresetId: item.fabricPresetId,
+            enabled: !item.locked && !c.isBusy,
+            strings: s,
+            onSelect: (id) {
+              c.applyFabricPreset(id, selectedOnly: true);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    s.fabricPresetAppliedMessage(s.fabricPresetLabel(id.name)),
+                  ),
+                  behavior: SnackBarBehavior.floating,
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            },
+          ),
         ] else ...[
+          Tooltip(
+            message: s.convertToSatinTooltip,
+            child: FilledButton.tonalIcon(
+              key: const ValueKey('convert_to_satin_button'),
+              onPressed: item.locked || c.isBusy
+                  ? null
+                  : () async {
+                      final ok = await c.convertSelectedToSatinColumn();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            ok
+                                ? s.convertToSatinSuccess
+                                : s.convertToSatinFailed,
+                          ),
+                          behavior: SnackBarBehavior.floating,
+                          duration: const Duration(seconds: 2),
+                        ),
+                      );
+                    },
+              icon: const Icon(Icons.line_weight_rounded, size: 15),
+              label: Text(
+                s.convertToSatinButton,
+                style: const TextStyle(fontSize: 11),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           _LabeledSlider(
             label: s.runningLengthLabel,
             valueText: '${p.runningStitchLengthMm.toStringAsFixed(1)} mm',
@@ -1726,19 +1912,100 @@ class _InspectorPanelState extends State<InspectorPanel> {
           value: firstAngle,
           isMixed: isMixedAngle,
           strings: s,
-          onChanged: (v) => c.batchUpdateSelectedAngle(v),
+          onChangeStart: c.beginAngleEdit,
+          onChanged: (v) => c.batchUpdateSelectedAngle(
+            v,
+            immediate: false,
+            recordUndo: false,
+          ),
+          onChangeEnd: c.endAngleEdit,
           onPresetSelected: (v) =>
               c.batchUpdateSelectedAngle(v, immediate: true),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            Tooltip(
+              message: s.spreadAnglesTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('spread_angles_button'),
+                onPressed: c.isBusy ? null : c.spreadSelectedAngles,
+                icon: const Icon(Icons.sync_alt_rounded, size: 14),
+                label: Text(
+                  s.spreadAnglesButton,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ),
+            Tooltip(
+              message: s.convertToSatinTooltip,
+              child: FilledButton.tonalIcon(
+                key: const ValueKey('convert_to_satin_button'),
+                onPressed: c.isBusy
+                    ? null
+                    : () async {
+                        final ok = await c.convertSelectedToSatinColumn();
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              ok
+                                  ? s.convertToSatinSuccess
+                                  : s.convertToSatinFailed,
+                            ),
+                            behavior: SnackBarBehavior.floating,
+                            duration: const Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                icon: const Icon(Icons.line_weight_rounded, size: 14),
+                label: Text(
+                  s.convertToSatinButton,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _FabricPresetChipsInline(
+          activePresetId: null,
+          enabled: !c.isBusy,
+          strings: s,
+          onSelect: (id) {
+            c.applyFabricPreset(id, selectedOnly: true);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  s.fabricPresetAppliedMessage(s.fabricPresetLabel(id.name)),
+                ),
+                behavior: SnackBarBehavior.floating,
+                duration: const Duration(seconds: 2),
+              ),
+            );
+          },
         ),
         const SizedBox(height: 10),
         OutlinedButton.icon(
           onPressed: () async {
-            final chosen = await showBrotherColorPickerDialog(
+            final chosen = await showThreadColorPickerDialog(
               context,
-              currentIndex: selected.first.brotherIndex,
+              initialBrand: selected.first.threadBrand,
+              currentCode: selected.first.effectiveThreadCode,
+              currentBrotherIndex: selected.first.brotherIndex,
             );
             if (chosen != null) {
-              c.batchUpdateSelectedColor(chosen);
+              c.batchUpdateSelectedThreadSwatch(chosen);
             }
           },
           icon: const Icon(Icons.palette_outlined, size: 16),
@@ -1966,8 +2233,8 @@ class _LabeledSlider extends StatelessWidget {
   }
 }
 
-/// Stitch angle slider paired with compact one-click preset chips:
-/// `0°`, `45°`, `90°`, `135°`. Works for both single- and multi-select.
+/// Stitch angle slider paired with an interactive circular dial and compact
+/// one-click preset chips: `0°`, `45°`, `90°`, `135°`.
 class _StitchAngleControl extends StatelessWidget {
   const _StitchAngleControl({
     required this.label,
@@ -1975,6 +2242,8 @@ class _StitchAngleControl extends StatelessWidget {
     required this.strings,
     required this.onChanged,
     required this.onPresetSelected,
+    this.onChangeStart,
+    this.onChangeEnd,
     this.tooltip,
     this.isMixed = false,
   });
@@ -1986,8 +2255,20 @@ class _StitchAngleControl extends StatelessWidget {
   final AppStrings strings;
   final ValueChanged<double> onChanged;
   final ValueChanged<double> onPresetSelected;
+  final VoidCallback? onChangeStart;
+  final VoidCallback? onChangeEnd;
   final String? tooltip;
   final bool isMixed;
+
+  void _updateFromDial(Offset localPos, double size) {
+    final center = Offset(size * 0.5, size * 0.5);
+    final d = localPos - center;
+    if (d.distance < 3.0) return;
+    var deg = math.atan2(d.dy, d.dx) * 180.0 / math.pi;
+    if (deg < 0) deg += 180.0;
+    if (deg >= 180.0) deg -= 180.0;
+    onChanged(deg.roundToDouble().clamp(0.0, 180.0));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2023,6 +2304,33 @@ class _StitchAngleControl extends StatelessWidget {
       ],
     );
 
+    final dial = Tooltip(
+      message: strings.stitchAngleDialTooltip,
+      child: GestureDetector(
+        key: const ValueKey('stitch_angle_dial'),
+        onPanStart: (d) {
+          onChangeStart?.call();
+          _updateFromDial(d.localPosition, 34);
+        },
+        onPanUpdate: (d) => _updateFromDial(d.localPosition, 34),
+        onPanEnd: (_) => onChangeEnd?.call(),
+        onTapDown: (d) {
+          onChangeStart?.call();
+          _updateFromDial(d.localPosition, 34);
+          onChangeEnd?.call();
+        },
+        child: CustomPaint(
+          size: const Size(34, 34),
+          painter: _AngleDialPainter(
+            angleDeg: clamped,
+            accentColor: cs.primary,
+            borderColor: cs.outline,
+            bgColor: cs.surfaceContainer,
+          ),
+        ),
+      ),
+    );
+
     final slider = SliderTheme(
       data: SliderTheme.of(context).copyWith(
         trackHeight: 2.5,
@@ -2033,8 +2341,10 @@ class _StitchAngleControl extends StatelessWidget {
         value: clamped,
         min: 0.0,
         max: 180.0,
-        divisions: 36,
+        divisions: 180,
+        onChangeStart: onChangeStart == null ? null : (_) => onChangeStart!(),
         onChanged: onChanged,
+        onChangeEnd: onChangeEnd == null ? null : (_) => onChangeEnd!(),
       ),
     );
 
@@ -2080,37 +2390,79 @@ class _StitchAngleControl extends StatelessWidget {
         tooltip == null
             ? header
             : Tooltip(message: tooltip!, child: header),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final chips = [for (final deg in _presets) presetChip(deg)];
-            if (constraints.maxWidth >= 245) {
-              return Row(
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            dial,
+            const SizedBox(width: 6),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(child: slider),
-                  const SizedBox(width: 4),
-                  for (var i = 0; i < chips.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 3),
-                    chips[i],
-                  ],
+                  slider,
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: [for (final deg in _presets) presetChip(deg)],
+                  ),
                 ],
-              );
-            }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                slider,
-                Wrap(
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: chips,
-                ),
-              ],
-            );
-          },
+              ),
+            ),
+          ],
         ),
       ],
     );
   }
+}
+
+class _AngleDialPainter extends CustomPainter {
+  const _AngleDialPainter({
+    required this.angleDeg,
+    required this.accentColor,
+    required this.borderColor,
+    required this.bgColor,
+  });
+
+  final double angleDeg;
+  final Color accentColor;
+  final Color borderColor;
+  final Color bgColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width * 0.5, size.height * 0.5);
+    final r = size.shortestSide * 0.5 - 1.5;
+    canvas.drawCircle(center, r, Paint()..color = bgColor);
+    canvas.drawCircle(
+      center,
+      r,
+      Paint()
+        ..color = borderColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1,
+    );
+    final rad = angleDeg * math.pi / 180.0;
+    final dx = math.cos(rad) * (r - 4.0);
+    final dy = math.sin(rad) * (r - 4.0);
+    canvas.drawLine(
+      Offset(center.dx - dx, center.dy - dy),
+      Offset(center.dx + dx, center.dy + dy),
+      Paint()
+        ..color = accentColor
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawCircle(
+      Offset(center.dx + dx, center.dy + dy),
+      2.6,
+      Paint()..color = accentColor,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _AngleDialPainter oldDelegate) =>
+      oldDelegate.angleDeg != angleDeg ||
+      oldDelegate.accentColor != accentColor;
 }
 
 class _MetricChip extends StatelessWidget {
@@ -2372,5 +2724,596 @@ class _SafeSwitchTile extends StatelessWidget {
       ),
     );
     return tooltip == null ? tile : Tooltip(message: tooltip!, child: tile);
+  }
+}
+
+/// Editable Text / Lettering inspector card shown whenever a single object
+/// carries [StudioTextMeta].
+class _TextLetteringSection extends StatefulWidget {
+  const _TextLetteringSection({
+    required this.controller,
+    required this.item,
+    required this.strings,
+  });
+
+  final StudioController controller;
+  final StudioItem item;
+  final AppStrings strings;
+
+  @override
+  State<_TextLetteringSection> createState() => _TextLetteringSectionState();
+}
+
+class _TextLetteringSectionState extends State<_TextLetteringSection> {
+  final TextEditingController _textCtrl = TextEditingController();
+  final FocusNode _textFocus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _syncText();
+  }
+
+  @override
+  void didUpdateWidget(covariant _TextLetteringSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncText();
+  }
+
+  void _syncText() {
+    final meta = widget.item.textMeta;
+    if (meta != null && !_textFocus.hasFocus && _textCtrl.text != meta.text) {
+      _textCtrl.text = meta.text;
+    }
+  }
+
+  @override
+  void dispose() {
+    _textCtrl.dispose();
+    _textFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final meta = widget.item.textMeta!;
+    final c = widget.controller;
+    final s = widget.strings;
+    final cs = Theme.of(context).colorScheme;
+    final enabled = !widget.item.locked && !c.isBusy;
+
+    void apply(StudioTextMeta next, {bool immediate = true}) {
+      c.updateObjectTextMeta(widget.item.id, next, immediate: immediate);
+    }
+
+    return _SectionCard(
+      title: s.textSectionHeader,
+      trailing: Tooltip(
+        message: s.textConvertToPathsTooltip,
+        child: TextButton(
+          key: const ValueKey('convert_text_to_paths_btn'),
+          onPressed: enabled
+              ? () {
+                  c.convertTextToPaths(widget.item.id);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(s.textConvertedMessage),
+                      behavior: SnackBarBehavior.floating,
+                      duration: const Duration(seconds: 2),
+                    ),
+                  );
+                }
+              : null,
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+          ),
+          child: Text(
+            s.isEs ? 'A trazos' : 'To Paths',
+            style: const TextStyle(fontSize: 10.5),
+          ),
+        ),
+      ),
+      children: [
+        TextField(
+          key: const ValueKey('inspector_text_input'),
+          controller: _textCtrl,
+          focusNode: _textFocus,
+          enabled: enabled,
+          maxLines: 2,
+          minLines: 1,
+          style: const TextStyle(fontSize: 12),
+          decoration: InputDecoration(
+            labelText: s.textInputLabel,
+            hintText: s.textInputHint,
+            isDense: true,
+            border: const OutlineInputBorder(),
+          ),
+          onSubmitted: (val) {
+            if (val.trim().isNotEmpty) {
+              apply(meta.copyWith(text: val));
+            }
+          },
+          onChanged: (val) {
+            if (val.trim().isNotEmpty) {
+              apply(meta.copyWith(text: val), immediate: false);
+            }
+          },
+        ),
+        const SizedBox(height: 8),
+        Text(
+          s.textFontStyleLabel,
+          style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 5,
+          runSpacing: 5,
+          children: [
+            for (final (style, label) in <(TextFontStyle, String)>[
+              (TextFontStyle.blockSans, s.textFontBlockSans),
+              (TextFontStyle.blockBold, s.textFontBlockBold),
+              (TextFontStyle.serif, s.textFontSerif),
+            ])
+              ChoiceChip(
+                showCheckmark: false,
+                label: Text(label, style: const TextStyle(fontSize: 10)),
+                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                selected: meta.fontStyle == style,
+                visualDensity: VisualDensity.compact,
+                selectedColor: cs.primaryContainer,
+                onSelected: enabled
+                    ? (v) {
+                        if (v) apply(meta.copyWith(fontStyle: style));
+                      }
+                    : null,
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _LabeledSlider(
+          label: s.textSizeMmLabel,
+          valueText: '${meta.fontSizeMm.toStringAsFixed(1)} mm',
+          value: meta.fontSizeMm.clamp(4.0, 60.0),
+          min: 4.0,
+          max: 60.0,
+          divisions: 56,
+          onChanged: (v) {
+            if (enabled) apply(meta.copyWith(fontSizeMm: v), immediate: false);
+          },
+        ),
+        _LabeledSlider(
+          label: s.textLetterSpacingLabel,
+          valueText: '${meta.letterSpacingMm.toStringAsFixed(1)} mm',
+          value: meta.letterSpacingMm.clamp(-1.0, 10.0),
+          min: -1.0,
+          max: 10.0,
+          divisions: 44,
+          onChanged: (v) {
+            if (enabled) {
+              apply(meta.copyWith(letterSpacingMm: v), immediate: false);
+            }
+          },
+        ),
+        const SizedBox(height: 4),
+        SegmentedButton<TextAlignment>(
+          showSelectedIcon: false,
+          style: SegmentedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          segments: [
+            ButtonSegment(
+              value: TextAlignment.left,
+              label: Text(s.textAlignLeft, style: const TextStyle(fontSize: 10)),
+            ),
+            ButtonSegment(
+              value: TextAlignment.center,
+              label: Text(s.textAlignCenter, style: const TextStyle(fontSize: 10)),
+            ),
+            ButtonSegment(
+              value: TextAlignment.right,
+              label: Text(s.textAlignRight, style: const TextStyle(fontSize: 10)),
+            ),
+          ],
+          selected: {meta.alignment},
+          onSelectionChanged: enabled
+              ? (set) => apply(meta.copyWith(alignment: set.first))
+              : null,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                s.textArcAngleLabel,
+                style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+              ),
+            ),
+            if (meta.arcAngleDeg.abs() >= 0.5)
+              TextButton(
+                onPressed: enabled
+                    ? () => apply(meta.copyWith(arcAngleDeg: 0.0))
+                    : null,
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+                child: Text(
+                  s.textStraightButton,
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+            Text(
+              '${meta.arcAngleDeg.round()}°',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: cs.primary,
+              ),
+            ),
+          ],
+        ),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 2.5,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+          ),
+          child: Slider(
+            value: meta.arcAngleDeg.clamp(-180.0, 180.0),
+            min: -180.0,
+            max: 180.0,
+            divisions: 72,
+            onChanged: enabled
+                ? (v) => apply(meta.copyWith(arcAngleDeg: v), immediate: false)
+                : null,
+          ),
+        ),
+        if (meta.arcAngleDeg.abs() >= 0.5)
+          _LabeledSlider(
+            label: s.textArcRadiusLabel,
+            valueText: '${meta.arcRadiusMm.round()} mm',
+            value: meta.arcRadiusMm.clamp(12.0, 150.0),
+            min: 12.0,
+            max: 150.0,
+            divisions: 69,
+            onChanged: (v) {
+              if (enabled) {
+                apply(meta.copyWith(arcRadiusMm: v), immediate: false);
+              }
+            },
+          ),
+      ],
+    );
+  }
+}
+
+class _FabricPresetChipsInline extends StatelessWidget {
+  const _FabricPresetChipsInline({
+    required this.activePresetId,
+    required this.enabled,
+    required this.strings,
+    required this.onSelect,
+  });
+
+  final FabricPresetId? activePresetId;
+  final bool enabled;
+  final AppStrings strings;
+  final ValueChanged<FabricPresetId> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          strings.fabricPresetHeader,
+          style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          key: const ValueKey('fabric_preset_selector'),
+          spacing: 5,
+          runSpacing: 5,
+          children: [
+            for (final preset in FabricPresets.all)
+              Tooltip(
+                message: strings.fabricPresetTooltip(preset.id.name),
+                child: ChoiceChip(
+                  key: ValueKey('fabric_preset_${preset.id.name}'),
+                  showCheckmark: false,
+                  label: Text(
+                    strings.fabricPresetLabel(preset.id.name),
+                    style: const TextStyle(fontSize: 10),
+                  ),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  selected: activePresetId == preset.id,
+                  visualDensity: VisualDensity.compact,
+                  selectedColor: cs.primaryContainer,
+                  onSelected: enabled
+                      ? (v) {
+                          if (v) onSelect(preset.id);
+                        }
+                      : null,
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _FabricPresetCard extends StatelessWidget {
+  const _FabricPresetCard({
+    required this.activePresetId,
+    required this.selectedOnly,
+    required this.enabled,
+    required this.strings,
+    required this.onSelect,
+  });
+
+  final FabricPresetId? activePresetId;
+  final bool selectedOnly;
+  final bool enabled;
+  final AppStrings strings;
+  final ValueChanged<FabricPresetId> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return _SectionCard(
+      title: strings.fabricPresetHeader,
+      children: [
+        _FabricPresetChipsInline(
+          activePresetId: activePresetId,
+          enabled: enabled,
+          strings: strings,
+          onSelect: onSelect,
+        ),
+        const SizedBox(height: 6),
+        Text(
+          strings.fabricPresetNote,
+          style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+        ),
+      ],
+    );
+  }
+}
+
+class _ThreadChartColorwaysCard extends StatelessWidget {
+  const _ThreadChartColorwaysCard({
+    required this.controller,
+    required this.strings,
+  });
+
+  final StudioController controller;
+  final AppStrings strings;
+
+  Future<void> _promptSaveColorway(BuildContext context) async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(strings.saveColorwayDialogTitle),
+        content: TextField(
+          key: const ValueKey('colorway_name_input'),
+          controller: ctrl,
+          autofocus: true,
+          decoration: InputDecoration(
+            hintText: strings.colorwayNameHint,
+            border: const OutlineInputBorder(),
+            isDense: true,
+          ),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(strings.actionCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: Text(strings.actionSave),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name != null && name.trim().isNotEmpty) {
+      controller.saveCurrentAsColorway(name);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final s = strings;
+    final cs = Theme.of(context).colorScheme;
+
+    return _SectionCard(
+      title: s.threadChartHeader,
+      children: [
+        Text(
+          s.threadBrandLabel,
+          style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+        ),
+        const SizedBox(height: 4),
+        SegmentedButton<ThreadBrand>(
+          showSelectedIcon: false,
+          style: SegmentedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          segments: [
+            ButtonSegment(
+              value: ThreadBrand.brother,
+              label: Text(
+                'Brother',
+                style: const TextStyle(fontSize: 10),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            ButtonSegment(
+              value: ThreadBrand.madeiraPolyneon,
+              label: Text(
+                'Madeira',
+                style: const TextStyle(fontSize: 10),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            ButtonSegment(
+              value: ThreadBrand.isacord40,
+              label: Text(
+                'Isacord',
+                style: const TextStyle(fontSize: 10),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+          selected: {c.activeThreadBrand},
+          onSelectionChanged: (set) =>
+              c.setActiveThreadBrand(set.first, convertExisting: false),
+        ),
+        const SizedBox(height: 6),
+        Tooltip(
+          message: s.threadConvertPaletteTooltip,
+          child: OutlinedButton.icon(
+            key: const ValueKey('convert_thread_palette_button'),
+            onPressed: c.activeItems.isEmpty || c.isBusy
+                ? null
+                : () => c.setActiveThreadBrand(
+                      c.activeThreadBrand,
+                      convertExisting: true,
+                    ),
+            icon: const Icon(Icons.palette_outlined, size: 14),
+            label: Text(
+              s.threadConvertPaletteAction,
+              style: const TextStyle(fontSize: 10.5),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+          ),
+        ),
+        const Divider(height: 16),
+        Text(
+          s.colorwaysHeader,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 4),
+        if (c.colorways.isEmpty)
+          Text(
+            s.colorwayEmptyHint,
+            style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+          )
+        else
+          Wrap(
+            spacing: 5,
+            runSpacing: 5,
+            children: [
+              for (final cw in c.colorways)
+                InputChip(
+                  key: ValueKey('colorway_chip_${cw.id}'),
+                  label: Text(cw.name, style: const TextStyle(fontSize: 10.5)),
+                  selected: c.activeColorwayId == cw.id,
+                  visualDensity: VisualDensity.compact,
+                  selectedColor: cs.primaryContainer,
+                  deleteButtonTooltipMessage: s.colorwayDeleteTooltip,
+                  onPressed: () {
+                    c.applyColorway(cw.id);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(s.colorwayAppliedMessage(cw.name)),
+                        behavior: SnackBarBehavior.floating,
+                        duration: const Duration(seconds: 2),
+                      ),
+                    );
+                  },
+                  onDeleted: () => c.deleteColorway(cw.id),
+                ),
+            ],
+          ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 5,
+          runSpacing: 5,
+          children: [
+            FilledButton.tonalIcon(
+              key: const ValueKey('save_colorway_button'),
+              onPressed: c.activeItems.isEmpty
+                  ? null
+                  : () => _promptSaveColorway(context),
+              icon: const Icon(Icons.add_rounded, size: 14),
+              label: Text(
+                s.saveColorwayButton,
+                style: const TextStyle(fontSize: 10.5),
+              ),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+            Tooltip(
+              message: s.colorwayLightGarmentTooltip,
+              child: OutlinedButton(
+                key: const ValueKey('colorway_light_garment'),
+                onPressed: c.activeItems.isEmpty
+                    ? null
+                    : () => c.createGarmentColorway(
+                          darkGarment: false,
+                          name: s.colorwayLightGarment,
+                        ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: Text(
+                  s.colorwayLightGarment,
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: s.colorwayDarkGarmentTooltip,
+              child: OutlinedButton(
+                key: const ValueKey('colorway_dark_garment'),
+                onPressed: c.activeItems.isEmpty
+                    ? null
+                    : () => c.createGarmentColorway(
+                          darkGarment: true,
+                          name: s.colorwayDarkGarment,
+                        ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                child: Text(
+                  s.colorwayDarkGarment,
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 }

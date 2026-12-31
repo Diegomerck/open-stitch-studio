@@ -1007,7 +1007,7 @@ class AppStrings {
   String get shortcutsCatNodeEdit =>
       isEs ? 'Edición de nodos' : 'Node Edit';
 
-  String get aboutVersionLabel => 'v0.8.5';
+  String get aboutVersionLabel => 'v0.9.0';
   String get aboutSubtitle => isEs
       ? 'Estudio de diseño vectorial y digitalizado de bordado 100 % offline.'
       : '100% offline vector design and embroidery digitizing studio.';
@@ -1296,4 +1296,170 @@ class AppStrings {
       : 'Delete this auto-save snapshot';
   String get autoSaveRefreshTooltip =>
       isEs ? 'Actualizar lista' : 'Refresh list';
+
+  // =========================================================================
+  // Phase 9 (v0.9.0): Text/Lettering, Auto-Satin, Variable Angles,
+  // Fabric Presets, Multi-Brand Thread Charts & Colorways
+  // =========================================================================
+
+  // Text / Lettering Tool (T)
+  String get toolText => isEs ? 'Texto / Letras (T)' : 'Text / Lettering (T)';
+  String get toolTextTooltip => isEs
+      ? 'Texto / Letras (T): haz clic en el lienzo para insertar texto recto o en arco.'
+      : 'Text / Lettering (T): click the canvas to insert straight or curved arc text.';
+  String get textToolHudHint => isEs
+      ? 'Texto (T): haz clic en el bastidor para colocar letras'
+      : 'Text (T): click on the hoop to place lettering';
+  String get insertTextButton => isEs ? 'Insertar texto...' : 'Insert Text...';
+  String get textComposerTitle =>
+      isEs ? 'Insertar texto / letras' : 'Insert Text / Lettering';
+  String get textSectionHeader =>
+      isEs ? 'Texto / Letras' : 'Text / Lettering';
+  String get textInputLabel => isEs ? 'Texto' : 'Text';
+  String get textInputHint =>
+      isEs ? 'Escribe tu texto aquí...' : 'Type your text here...';
+  String get textFontStyleLabel => isEs ? 'Estilo' : 'Font Style';
+  String get textFontBlockSans => isEs ? 'Palo Seco' : 'Block Sans';
+  String get textFontBlockBold => isEs ? 'Negrita' : 'Block Bold';
+  String get textFontSerif => isEs ? 'Clásica' : 'Serif';
+  String get textSizeMmLabel => isEs ? 'Tamaño' : 'Font Size';
+  String get textLetterSpacingLabel =>
+      isEs ? 'Espaciado' : 'Letter Spacing';
+  String get textAlignmentLabel => isEs ? 'Alineación' : 'Alignment';
+  String get textAlignLeft => isEs ? 'Izq.' : 'Left';
+  String get textAlignCenter => isEs ? 'Centro' : 'Center';
+  String get textAlignRight => isEs ? 'Der.' : 'Right';
+  String get textArcAngleLabel => isEs ? 'Ángulo de arco' : 'Arc Angle';
+  String get textArcAngleTooltip => isEs
+      ? 'Curva el texto sobre un arco circular (+ arco arriba, − arco abajo, 0° recto).'
+      : 'Curves lettering along a circular arc (+ arch up, − arch down, 0° straight).';
+  String get textArcRadiusLabel => isEs ? 'Radio de arco' : 'Arc Radius';
+  String get textStraightButton => isEs ? 'Recto' : 'Straight';
+  String get textConvertToPaths =>
+      isEs ? 'Convertir a trazos editables' : 'Convert to Editable Paths';
+  String get textConvertToPathsTooltip => isEs
+      ? 'Congela los glifos como polígonos vectoriales editables (pierde edición de texto).'
+      : 'Converts glyphs into editable vector polygons (detaches editable text metadata).';
+  String get textConvertedMessage => isEs
+      ? 'Texto convertido a trazos vectoriales editables.'
+      : 'Text converted to editable vector paths.';
+  String get textInsertConfirm => isEs ? 'Insertar' : 'Insert';
+  String get textApplyChanges => isEs ? 'Aplicar' : 'Apply';
+
+  // Satin Auto-Conversion & Variable Stitch Angles
+  String get convertToSatinButton =>
+      isEs ? 'Convertir a Columna Satín' : 'Convert to Satin Column';
+  String get convertToSatinTooltip => isEs
+      ? 'Convierte contornos o trazos finos en Columnas Satín con rieles paralelos y esquinas biseladas.'
+      : 'Converts thin closed outlines or strokes into two-rail Satin Columns with smooth mitered corners.';
+  String get convertToSatinSuccess => isEs
+      ? 'Convertido a Columna Satín con rieles y guías.'
+      : 'Converted to Satin Column with parallel rails and rungs.';
+  String get convertToSatinFailed => isEs
+      ? 'No se pudo convertir la selección a Columna Satín.'
+      : 'Could not convert selection to a Satin Column.';
+  String get menuConvertToSatin =>
+      isEs ? 'Convertir a Columna Satín' : 'Convert to Satin Column';
+  String get spreadAnglesButton =>
+      isEs ? 'Variar ángulos' : 'Spread Angles';
+  String get spreadAnglesTooltip => isEs
+      ? 'Distribuye ángulos de puntada distintos entre los objetos seleccionados para reducir el fruncido.'
+      : 'Assigns distinct stitch angles across selected objects to reduce fabric pull.';
+  String get menuSpreadAngles =>
+      isEs ? 'Variar ángulos' : 'Spread Angles';
+  String get addSatinRungButton =>
+      isEs ? 'Agregar guía de ángulo' : 'Add Angle Rung';
+  String get addSatinRungTooltip => isEs
+      ? 'Inserta un peldaño transversal en el punto medio del riel más largo para editar la dirección en Nodos (N).'
+      : 'Inserts a cross-rung at the midpoint of the longest rail segment to fine-tune stitch direction in Node Edit (N).';
+  String get stitchAngleDialTooltip => isEs
+      ? 'Arrastra el dial o el tirador en el lienzo para ajustar el ángulo con precisión de 1°.'
+      : 'Drag the dial or canvas direction handle to adjust stitch angle smoothly at 1° precision.';
+
+  // Fabric Auto-Underlay Presets
+  String get fabricPresetHeader =>
+      isEs ? 'Preajuste de tela' : 'Fabric Preset';
+  String get menuFabricPresetsSubmenu =>
+      isEs ? 'Preajustes de tela' : 'Fabric Presets';
+  String get fabricPresetNote => isEs
+      ? 'Aplica base (underlay), compensación de tire y densidad recomendadas; puedes ajustar cada control abajo.'
+      : 'Applies recommended underlay, pull compensation, and density; individual sliders remain editable below.';
+  String fabricPresetLabel(String id) => switch (id) {
+        'cotton' => isEs ? 'Algodón' : 'Cotton',
+        'pique' => isEs ? 'Piqué / Polo' : 'Piqué / Polo',
+        'fleece' => isEs ? 'Polar / Fleece' : 'Fleece',
+        'cap' => isEs ? 'Gorra' : 'Cap',
+        'knit' => isEs ? 'Punto / Jersey' : 'Knit / Jersey',
+        _ => id,
+      };
+  String fabricPresetTooltip(String id) => switch (id) {
+        'cotton' => isEs
+            ? 'Algodón tejido: base Edge-Run ligera, compensación 0.20 mm, densidad 0.42 mm.'
+            : 'Woven cotton: light Edge-Run underlay, 0.20 mm pull comp, 0.42 mm spacing.',
+        'pique' => isEs
+            ? 'Piqué / Polo: base Edge-Run + Tatami / Zigzag, compensación 0.35 mm, densidad 0.38 mm.'
+            : 'Piqué / Polo: Edge-Run + Tatami / Zigzag underlay, 0.35 mm pull comp, 0.38 mm spacing.',
+        'fleece' => isEs
+            ? 'Polar / Sudadera: doble base densa contra pelo alto, compensación 0.45 mm, densidad 0.36 mm.'
+            : 'Fleece / Hoodie: heavy dual underlay for lofty pile, 0.45 mm pull comp, 0.36 mm spacing.',
+        'cap' => isEs
+            ? 'Gorra estructurada: base completa Center + Contour + Zigzag, compensación 0.40 mm, densidad 0.38 mm.'
+            : 'Structured cap: full Center + Contour + Zigzag stabilization, 0.40 mm pull comp, 0.38 mm spacing.',
+        'knit' => isEs
+            ? 'Punto / Jersey elástico: base suave abierta, compensación 0.40 mm, densidad 0.44 mm.'
+            : 'Stretch knit / jersey: soft open underlay to prevent puckering, 0.40 mm pull comp, 0.44 mm spacing.',
+        _ => id,
+      };
+  String fabricPresetAppliedMessage(String label) => isEs
+      ? 'Preajuste de tela aplicado: $label'
+      : 'Fabric preset applied: $label';
+
+  // Multi-Brand Thread Charts & Colorways
+  String get threadChartHeader =>
+      isEs ? 'Carta de hilos y Colorways' : 'Thread Charts & Colorways';
+  String get threadBrandLabel => isEs ? 'Carta de hilos' : 'Thread Chart';
+  String get threadBrandBrother => 'Brother (64)';
+  String get threadBrandMadeira => 'Madeira Polyneon';
+  String get threadBrandIsacord => 'Isacord 40';
+  String get threadSearchHint =>
+      isEs ? 'Buscar por código o nombre...' : 'Search by code or name...';
+  String get threadConvertPaletteAction =>
+      isEs ? 'Convertir paleta del diseño' : 'Convert Design Palette';
+  String get threadConvertPaletteTooltip => isEs
+      ? 'Reasigna todos los hilos del diseño al color más cercano de la marca seleccionada.'
+      : 'Remaps all design threads to the closest matching spool in the selected brand.';
+  String get threadNoMatches =>
+      isEs ? 'Sin coincidencias en esta carta.' : 'No matching threads in this chart.';
+  String get threadPickerTitle =>
+      isEs ? 'Elegir hilo de bordar' : 'Pick Embroidery Thread';
+  String get threadPesFallbackNote => isEs
+      ? 'Al exportar .PES se asigna automáticamente el índice Brother 64 más cercano.'
+      : 'Exporting .PES automatically maps to the nearest Brother 64 palette index.';
+
+  String get colorwaysHeader => 'Colorways';
+  String get saveColorwayButton =>
+      isEs ? 'Guardar Colorway' : 'Save Colorway';
+  String get saveColorwayDialogTitle =>
+      isEs ? 'Guardar nuevo Colorway' : 'Save New Colorway';
+  String get colorwayNameHint =>
+      isEs ? 'Ej. Prenda clara, Equipo Rojo' : 'e.g. Light Garment, Team Red';
+  String get colorwayOriginalName => 'Original';
+  String get colorwayLightGarment =>
+      isEs ? 'Prenda clara' : 'Light Garment';
+  String get colorwayDarkGarment =>
+      isEs ? 'Prenda oscura' : 'Dark Garment';
+  String get colorwayLightGarmentTooltip => isEs
+      ? 'Crea/aplica una variante optimizada para tela clara.'
+      : 'Creates/applies a colorway optimized for light fabric.';
+  String get colorwayDarkGarmentTooltip => isEs
+      ? 'Crea/aplica una variante que aclara hilos oscuros para destacar en tela oscura.'
+      : 'Creates/applies a colorway that lightens dark threads to pop on dark fabric.';
+  String get colorwayDeleteTooltip =>
+      isEs ? 'Eliminar colorway' : 'Delete colorway';
+  String get colorwayEmptyHint => isEs
+      ? 'Guarda variantes de color sin duplicar el archivo.'
+      : 'Save alternate color palettes without duplicating the file.';
+  String colorwayAppliedMessage(String name) => isEs
+      ? 'Colorway aplicado: $name'
+      : 'Colorway applied: $name';
 }

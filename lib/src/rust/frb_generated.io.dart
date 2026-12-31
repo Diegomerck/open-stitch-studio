@@ -11,6 +11,7 @@ import 'dart:ffi' as ffi;
 
 import 'frb_generated.dart';
 import 'geom/boolean.dart';
+import 'geom/lettering.dart';
 import 'model/element.dart';
 import 'model/geometry.dart';
 import 'model/palette.dart';
@@ -171,6 +172,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StudioObject dco_decode_studio_object(dynamic raw);
+
+  @protected
+  TextAlignment dco_decode_text_alignment(dynamic raw);
+
+  @protected
+  TextFontStyle dco_decode_text_font_style(dynamic raw);
 
   @protected
   TraceClusteringMode dco_decode_trace_clustering_mode(dynamic raw);
@@ -355,6 +362,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StudioObject sse_decode_studio_object(SseDeserializer deserializer);
+
+  @protected
+  TextAlignment sse_decode_text_alignment(SseDeserializer deserializer);
+
+  @protected
+  TextFontStyle sse_decode_text_font_style(SseDeserializer deserializer);
 
   @protected
   TraceClusteringMode sse_decode_trace_clustering_mode(
@@ -582,6 +595,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_studio_object(StudioObject self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_text_alignment(TextAlignment self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_text_font_style(TextFontStyle self, SseSerializer serializer);
 
   @protected
   void sse_encode_trace_clustering_mode(

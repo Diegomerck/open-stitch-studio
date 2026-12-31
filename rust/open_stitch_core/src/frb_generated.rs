@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1085862991;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -663261020;
 
 // Section: executor
 
@@ -47,6 +47,41 @@ flutter_rust_bridge::frb_generated_default_handler!();
 
 // Section: wire_funcs
 
+fn wire__crate__api__bridge_api__auto_convert_to_satin_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "auto_convert_to_satin",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_polygons =
+                <Vec<crate::model::geometry::Polygon2D>>::sse_decode(&mut deserializer);
+            let api_satin_width_mm = <f64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let output_ok = Ok::<_, ()>(crate::api::bridge_api::auto_convert_to_satin(
+                    api_polygons,
+                    api_satin_width_mm,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__api__bridge_api__autoroute_object_order_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -358,6 +393,61 @@ fn wire__crate__api__bridge_api__generate_stitches_from_document_impl(
                             api_doc,
                             api_defaults,
                             api_machine,
+                        )?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__bridge_api__generate_text_polygons_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "generate_text_polygons",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_text = <String>::sse_decode(&mut deserializer);
+            let api_font_style =
+                <crate::geom::lettering::TextFontStyle>::sse_decode(&mut deserializer);
+            let api_font_size_mm = <f64>::sse_decode(&mut deserializer);
+            let api_letter_spacing_mm = <f64>::sse_decode(&mut deserializer);
+            let api_alignment =
+                <crate::geom::lettering::TextAlignment>::sse_decode(&mut deserializer);
+            let api_arc_angle_deg = <f64>::sse_decode(&mut deserializer);
+            let api_arc_radius_mm = <f64>::sse_decode(&mut deserializer);
+            let api_origin_x = <f64>::sse_decode(&mut deserializer);
+            let api_origin_y = <f64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::bridge_api::generate_text_polygons(
+                            api_text,
+                            api_font_style,
+                            api_font_size_mm,
+                            api_letter_spacing_mm,
+                            api_alignment,
+                            api_arc_angle_deg,
+                            api_arc_radius_mm,
+                            api_origin_x,
+                            api_origin_y,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -1163,6 +1253,32 @@ impl SseDecode for crate::model::element::StudioObject {
     }
 }
 
+impl SseDecode for crate::geom::lettering::TextAlignment {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::geom::lettering::TextAlignment::Left,
+            1 => crate::geom::lettering::TextAlignment::Center,
+            2 => crate::geom::lettering::TextAlignment::Right,
+            _ => unreachable!("Invalid variant for TextAlignment: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::geom::lettering::TextFontStyle {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::geom::lettering::TextFontStyle::BlockSans,
+            1 => crate::geom::lettering::TextFontStyle::BlockBold,
+            2 => crate::geom::lettering::TextFontStyle::Serif,
+            _ => unreachable!("Invalid variant for TextFontStyle: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::trace::vtracer_engine::TraceClusteringMode {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1310,22 +1426,28 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        2 => wire__crate__api__bridge_api__boolean_polygons_impl(port, ptr, rust_vec_len, data_len),
-        3 => wire__crate__api__bridge_api__export_dst_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__bridge_api__export_jef_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__bridge_api__export_pes_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__bridge_api__export_svg_impl(port, ptr, rust_vec_len, data_len),
-        7 => {
+        3 => wire__crate__api__bridge_api__boolean_polygons_impl(port, ptr, rust_vec_len, data_len),
+        4 => wire__crate__api__bridge_api__export_dst_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__bridge_api__export_jef_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__bridge_api__export_pes_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__bridge_api__export_svg_impl(port, ptr, rust_vec_len, data_len),
+        8 => {
             wire__crate__api__bridge_api__generate_stitches_impl(port, ptr, rust_vec_len, data_len)
         }
-        8 => wire__crate__api__bridge_api__generate_stitches_from_document_impl(
+        9 => wire__crate__api__bridge_api__generate_stitches_from_document_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        9 => wire__crate__api__bridge_api__import_svg_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__bridge_api__trace_image_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__bridge_api__generate_text_polygons_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        11 => wire__crate__api__bridge_api__import_svg_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__bridge_api__trace_image_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1338,12 +1460,13 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__api__bridge_api__autoroute_object_order_impl(ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__bridge_api__match_brother_color_impl(ptr, rust_vec_len, data_len),
-        11 => {
+        1 => wire__crate__api__bridge_api__auto_convert_to_satin_impl(ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__bridge_api__autoroute_object_order_impl(ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__bridge_api__match_brother_color_impl(ptr, rust_vec_len, data_len),
+        13 => {
             wire__crate__api__bridge_api__open_stitch_core_version_impl(ptr, rust_vec_len, data_len)
         }
-        12 => wire__crate__api__bridge_api__simplify_polygons_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__bridge_api__simplify_polygons_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1824,6 +1947,50 @@ impl flutter_rust_bridge::IntoIntoDart<crate::model::element::StudioObject>
     for crate::model::element::StudioObject
 {
     fn into_into_dart(self) -> crate::model::element::StudioObject {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::geom::lettering::TextAlignment {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Left => 0.into_dart(),
+            Self::Center => 1.into_dart(),
+            Self::Right => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::geom::lettering::TextAlignment
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::geom::lettering::TextAlignment>
+    for crate::geom::lettering::TextAlignment
+{
+    fn into_into_dart(self) -> crate::geom::lettering::TextAlignment {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::geom::lettering::TextFontStyle {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::BlockSans => 0.into_dart(),
+            Self::BlockBold => 1.into_dart(),
+            Self::Serif => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::geom::lettering::TextFontStyle
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::geom::lettering::TextFontStyle>
+    for crate::geom::lettering::TextFontStyle
+{
+    fn into_into_dart(self) -> crate::geom::lettering::TextFontStyle {
         self
     }
 }
@@ -2443,6 +2610,40 @@ impl SseEncode for crate::model::element::StudioObject {
         <bool>::sse_encode(self.has_fill, serializer);
         <Option<u8>>::sse_encode(self.stroke_color_index, serializer);
         <f64>::sse_encode(self.stroke_width_mm, serializer);
+    }
+}
+
+impl SseEncode for crate::geom::lettering::TextAlignment {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::geom::lettering::TextAlignment::Left => 0,
+                crate::geom::lettering::TextAlignment::Center => 1,
+                crate::geom::lettering::TextAlignment::Right => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::geom::lettering::TextFontStyle {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::geom::lettering::TextFontStyle::BlockSans => 0,
+                crate::geom::lettering::TextFontStyle::BlockBold => 1,
+                crate::geom::lettering::TextFontStyle::Serif => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

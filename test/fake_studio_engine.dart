@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:open_stitch_studio/exporters/brother_palette.dart';
 import 'package:open_stitch_studio/src/rust/geom/boolean.dart' as rust_bool;
+import 'package:open_stitch_studio/src/rust/geom/lettering.dart' as rust_text;
 import 'package:open_stitch_studio/src/rust/model/element.dart' as rust;
 import 'package:open_stitch_studio/src/rust/model/geometry.dart' as rust;
 import 'package:open_stitch_studio/src/rust/model/stitch_plan.dart' as rust;
 import 'package:open_stitch_studio/src/rust/trace/vtracer_engine.dart' as rust;
 import 'package:open_stitch_studio/studio/studio_engine.dart';
 import 'package:open_stitch_studio/studio/studio_models.dart';
+import 'package:open_stitch_studio/studio/text_lettering.dart';
 
 /// Deterministic in-memory [StudioEngine] for fast, reliable widget tests.
 class FakeStudioEngine implements StudioEngine {
@@ -29,6 +31,8 @@ class FakeStudioEngine implements StudioEngine {
   int simplifyCalls = 0;
   double? lastSimplifyToleranceMm;
   int exportSvgCalls = 0;
+  int generateTextCalls = 0;
+  int autoSatinCalls = 0;
 
   rust.VectorDocument buildSampleDoc({double widthMm = 80.0}) {
     final shapeGold = rust.VectorShape(
@@ -444,6 +448,63 @@ class FakeStudioEngine implements StudioEngine {
     }
     buf.writeln('</svg>');
     return buf.toString();
+  }
+
+  @override
+  Future<List<rust.Polygon2D>> generateTextPolygons({
+    required String text,
+    required rust_text.TextFontStyle fontStyle,
+    required double fontSizeMm,
+    required double letterSpacingMm,
+    required rust_text.TextAlignment alignment,
+    required double arcAngleDeg,
+    required double arcRadiusMm,
+    required double originX,
+    required double originY,
+  }) async {
+    generateTextCalls++;
+    return generateFallbackTextPolygons(
+      text: text,
+      fontStyle: fontStyle,
+      fontSizeMm: fontSizeMm,
+      letterSpacingMm: letterSpacingMm,
+      alignment: alignment,
+      arcAngleDeg: arcAngleDeg,
+      arcRadiusMm: arcRadiusMm,
+      originX: originX,
+      originY: originY,
+    );
+  }
+
+  @override
+  Future<rust.SatinRails?> autoConvertToSatin({
+    required List<rust.Polygon2D> polygons,
+    required double satinWidthMm,
+  }) async {
+    autoSatinCalls++;
+    final poly = polygons.where((p) => p.outer.length >= 2).firstOrNull;
+    if (poly == null) return null;
+    final hw = (satinWidthMm * 0.5).clamp(0.3, 6.0);
+    final railA = poly.outer
+        .map((p) => rust.Point2D(x: p.x - hw, y: p.y - hw))
+        .toList(growable: true);
+    final railB = poly.outer
+        .map((p) => rust.Point2D(x: p.x + hw, y: p.y + hw))
+        .toList(growable: true);
+    if (poly.areaMm2 >= 0 && poly.outer.length >= 3) {
+      railA.add(railA.first);
+      railB.add(railB.first);
+    }
+    final rungs = <rust.Ring2D>[
+      if (railA.length >= 2 && railB.length >= 2)
+        rust.Ring2D(points: [railA[1], railB[1]]),
+    ];
+    return rust.SatinRails(
+      railA: railA,
+      railB: railB,
+      rungs: rungs,
+      reverseMode: rust.ReverseRailsMode.automatic,
+    );
   }
 }
 

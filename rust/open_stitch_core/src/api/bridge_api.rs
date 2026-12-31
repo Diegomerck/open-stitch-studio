@@ -1,6 +1,7 @@
 use anyhow::Result;
 
 pub use crate::geom::boolean::BooleanOpKind;
+pub use crate::geom::lettering::{TextAlignment, TextFontStyle};
 pub use crate::model::element::{
     MachineConfig, ReverseRailsMode, SatinMethod, SatinRails, SatinSplitMethod, StitchParams,
     StitchType, StudioObject,
@@ -113,4 +114,38 @@ pub fn simplify_polygons(polygons: Vec<Polygon2D>, tolerance_mm: f64) -> Vec<Pol
 /// Exports visible vector layers from `objects` as a standalone millimeter SVG.
 pub fn export_svg(objects: Vec<StudioObject>, label: String) -> Result<String> {
     crate::export::svg::export_svg(&objects, &label)
+}
+
+/// Generates clean closed vector polygons (with preserved interior counter holes)
+/// for straight or curved-arc embroidery lettering.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_text_polygons(
+    text: String,
+    font_style: TextFontStyle,
+    font_size_mm: f64,
+    letter_spacing_mm: f64,
+    alignment: TextAlignment,
+    arc_angle_deg: f64,
+    arc_radius_mm: f64,
+    origin_x: f64,
+    origin_y: f64,
+) -> Result<Vec<Polygon2D>> {
+    crate::geom::lettering::generate_text_polygons(
+        &text,
+        font_style,
+        font_size_mm,
+        letter_spacing_mm,
+        alignment,
+        arc_angle_deg,
+        arc_radius_mm,
+        origin_x,
+        origin_y,
+    )
+}
+
+/// Automatically converts thin closed vector outlines, annular rings, elongated
+/// ink ribbons, or open polylines into two-rail Satin Columns with corner rungs.
+#[flutter_rust_bridge::frb(sync)]
+pub fn auto_convert_to_satin(polygons: Vec<Polygon2D>, satin_width_mm: f64) -> Option<SatinRails> {
+    crate::satin::auto_convert::auto_convert_to_satin(&polygons, satin_width_mm)
 }

@@ -1,11 +1,11 @@
 ; Open Stitch Studio — Inno Setup 6 Windows Installer Script
-; Outputs: dist\OpenStitchStudio-v0.7.0-setup.exe
+; Outputs: dist\OpenStitchStudio-v0.9.0-setup.exe
 ;
 ; Compile from repo root with:
 ;   ISCC.exe windows\installer\open_stitch_studio.iss
 
 #define MyAppName "Open Stitch Studio"
-#define MyAppVersion "0.7.0"
+#define MyAppVersion "0.9.0"
 #define MyAppPublisher "Open Stitch Studio"
 #define MyAppURL "https://github.com/Diegomerck/open-stitch-studio"
 #define MyAppExeName "open_stitch_studio.exe"
@@ -31,7 +31,7 @@ LicenseFile=..\..\LICENSE
 SetupIconFile=..\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir=..\..\dist
-OutputBaseFilename=OpenStitchStudio-v0.7.0-setup
+OutputBaseFilename=OpenStitchStudio-v0.9.0-setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -40,7 +40,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ChangesAssociations=yes
-VersionInfoVersion=0.7.0.0
+VersionInfoVersion=0.9.0.0
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}
 VersionInfoCompany={#MyAppPublisher}

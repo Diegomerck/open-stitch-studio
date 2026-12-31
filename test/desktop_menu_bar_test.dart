@@ -296,13 +296,13 @@ void main() {
     await tester.tap(find.text(s.closeButton));
     await tester.pumpAndSettle();
 
-    // Help -> About dialog displays v0.8.5
+    // Help -> About dialog displays v0.9.0
     await tester.tap(find.byKey(const ValueKey('menu_help')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('menu_help_about')));
     await tester.pumpAndSettle();
     expect(find.text(s.aboutVersionLabel), findsOneWidget);
-    expect(find.textContaining('v0.8.5'), findsOneWidget);
+    expect(find.textContaining('v0.9.0'), findsOneWidget);
     await tester.tap(find.text(s.closeButton));
     await tester.pumpAndSettle();
 

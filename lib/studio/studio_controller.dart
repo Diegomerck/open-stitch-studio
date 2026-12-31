@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 
 import '../exporters/brother_palette.dart';
+import '../exporters/thread_charts.dart';
 import '../models/machine_preset.dart';
 import '../src/rust/geom/boolean.dart';
 import '../src/rust/model/element.dart';
@@ -13,10 +14,12 @@ import '../src/rust/model/geometry.dart';
 import '../src/rust/model/stitch_plan.dart';
 import '../src/rust/trace/vtracer_engine.dart';
 import 'bezier_path.dart';
+import 'fabric_presets.dart';
 import 'recent_projects.dart';
 import 'snap_engine.dart';
 import 'studio_engine.dart';
 import 'studio_models.dart';
+import 'text_lettering.dart';
 
 class _StudioSnapshot {
   const _StudioSnapshot({
@@ -33,6 +36,10 @@ class _StudioSnapshot {
     required this.offsetYMm,
     required this.designLabel,
     required this.revision,
+    required this.activeThreadBrand,
+    required this.activeFabricPresetId,
+    required this.colorways,
+    required this.activeColorwayId,
   });
 
   final List<StudioItem> items;
@@ -48,6 +55,10 @@ class _StudioSnapshot {
   final double offsetYMm;
   final String designLabel;
   final int revision;
+  final ThreadBrand activeThreadBrand;
+  final FabricPresetId? activeFabricPresetId;
+  final List<StudioColorway> colorways;
+  final String? activeColorwayId;
 }
 
 /// Central state controller for the docked Wilcom/Inkscape-style Studio.
@@ -129,6 +140,14 @@ class StudioController extends ChangeNotifier {
   int _polygonSides = 5;
   bool _polygonStarMode = false;
   double _starInnerRatio = 0.45;
+
+  // Phase 9 (v0.9.0): Thread brand charts, Fabric presets & Colorways
+  ThreadBrand _activeThreadBrand = ThreadBrand.brother;
+  FabricPresetId? _activeFabricPresetId;
+  List<StudioColorway> _colorways = const [];
+  String? _activeColorwayId;
+  int _colorwayCounter = 0;
+  bool _angleUndoPushed = false;
 
   // Live node-edit drag & selection state (`N`).
   bool _isDraggingNode = false;
@@ -254,6 +273,10 @@ class StudioController extends ChangeNotifier {
 
   StudioWorkspaceMode get workspaceMode => _workspaceMode;
   StudioTool get activeTool => _activeTool;
+  ThreadBrand get activeThreadBrand => _activeThreadBrand;
+  FabricPresetId? get activeFabricPresetId => _activeFabricPresetId;
+  List<StudioColorway> get colorways => List.unmodifiable(_colorways);
+  String? get activeColorwayId => _activeColorwayId;
   Set<String> get selectedObjectIds => Set.unmodifiable(_selectedObjectIds);
   Set<String> get lockedObjectIds => _items
       .where((i) => !i.excluded && i.locked)
@@ -502,6 +525,10 @@ class StudioController extends ChangeNotifier {
         offsetYMm: _offsetYMm,
         designLabel: _designLabel,
         revision: _currentRevision,
+        activeThreadBrand: _activeThreadBrand,
+        activeFabricPresetId: _activeFabricPresetId,
+        colorways: List<StudioColorway>.from(_colorways),
+        activeColorwayId: _activeColorwayId,
       );
 
   void _pushUndo() {
@@ -528,6 +555,10 @@ class StudioController extends ChangeNotifier {
     _offsetYMm = snap.offsetYMm;
     _designLabel = snap.designLabel;
     _currentRevision = snap.revision;
+    _activeThreadBrand = snap.activeThreadBrand;
+    _activeFabricPresetId = snap.activeFabricPresetId;
+    _colorways = List<StudioColorway>.from(snap.colorways);
+    _activeColorwayId = snap.activeColorwayId;
     _rebuildTransformedObjects();
   }
 
@@ -698,6 +729,11 @@ class StudioController extends ChangeNotifier {
     _rotationDeg = 0.0;
     _offsetXMm = 0.0;
     _offsetYMm = 0.0;
+    _activeThreadBrand = ThreadBrand.brother;
+    _activeFabricPresetId = null;
+    _colorways = const [];
+    _activeColorwayId = null;
+    _angleUndoPushed = false;
     _selectedObjectIds = const {};
     _selectedNodeHandle = null;
     _draftPoints = const [];
@@ -2292,6 +2328,7 @@ class StudioController extends ChangeNotifier {
         bezierPath: item.bezierPath == null
             ? null
             : translateBezierPath(item.bezierPath!, baseDx, baseDy),
+        textMeta: item.textMeta?.translate(baseDx, baseDy),
       );
     }).toList();
 
@@ -2474,6 +2511,7 @@ class StudioController extends ChangeNotifier {
         bezierPath: item.bezierPath == null
             ? null
             : translateBezierPath(item.bezierPath!, baseDx, baseDy),
+        textMeta: item.textMeta?.translate(baseDx, baseDy),
       ));
       createdIds.add(newId);
     }
@@ -2647,23 +2685,7 @@ class StudioController extends ChangeNotifier {
   }
 
   void updateObjectColor(String id, BrotherThreadColor color) {
-    final idx = _items.indexWhere((i) => i.id == id);
-    if (idx < 0 || _items[idx].locked) return;
-    _pushUndo();
-    final nextItems = List<StudioItem>.from(_items);
-    final base = nextItems[idx].baseObject;
-    nextItems[idx] = nextItems[idx].copyWith(
-      baseObject: copyStudioObject(
-        base,
-        brotherIndex: color.index,
-        brotherName: color.name,
-        colorR: color.r,
-        colorG: color.g,
-        colorB: color.b,
-      ),
-    );
-    _items = nextItems;
-    _scheduleRegenerate(immediate: true);
+    updateObjectThreadSwatch(id, ThreadSwatch.fromBrother(color));
   }
 
   void batchUpdateSelectedStitchType(StitchType type) {
@@ -2681,24 +2703,672 @@ class StudioController extends ChangeNotifier {
   }
 
   void batchUpdateSelectedColor(BrotherThreadColor color) {
+    batchUpdateSelectedThreadSwatch(ThreadSwatch.fromBrother(color));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 9 (v0.9.0): Text / Lettering, Auto-Satin, Variable Angles,
+  // Fabric Presets, Multi-Brand Thread Charts & Colorways
+  // ---------------------------------------------------------------------------
+
+  /// Creates an editable Text / Lettering object using the Rust glyph engine.
+  Future<bool> createTextObject(StudioTextMeta meta) async {
+    if (meta.text.trim().isEmpty) return false;
+    try {
+      final hasExisting = _items.isNotEmpty;
+      final sx = hasExisting && _baseWidthMm > 1e-4
+          ? _targetWidthMm / _baseWidthMm
+          : 1.0;
+      final sy = hasExisting && _baseHeightMm > 1e-4
+          ? _targetHeightMm / _baseHeightMm
+          : 1.0;
+      final baseOrigin = hasExisting
+          ? inverseTransformPoint(
+              Point2D(x: meta.originX, y: meta.originY),
+              centerX: _baseCenterX,
+              centerY: _baseCenterY,
+              scaleX: sx,
+              scaleY: sy,
+              rotationDeg: _rotationDeg,
+            )
+          : Point2D(x: meta.originX, y: meta.originY);
+      final baseMeta = meta.copyWith(
+        originX: baseOrigin.x,
+        originY: baseOrigin.y,
+      );
+
+      final polys = await engine.generateTextPolygons(
+        text: baseMeta.text,
+        fontStyle: baseMeta.fontStyle,
+        fontSizeMm: baseMeta.fontSizeMm,
+        letterSpacingMm: baseMeta.letterSpacingMm,
+        alignment: baseMeta.alignment,
+        arcAngleDeg: baseMeta.arcAngleDeg,
+        arcRadiusMm: baseMeta.arcRadiusMm,
+        originX: baseMeta.originX,
+        originY: baseMeta.originY,
+      );
+      if (_disposed || polys.isEmpty) return false;
+
+      final color = activeDrawColor;
+      final swatch = _activeThreadBrand == ThreadBrand.brother
+          ? ThreadSwatch.fromBrother(color)
+          : ThreadCharts.findNearest(
+              _activeThreadBrand,
+              color.r,
+              color.g,
+              color.b,
+            );
+      var params = copyStitchParams(
+        defaultStitchParams(),
+        maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+      );
+      if (_activeFabricPresetId != null) {
+        params = FabricPresets.byId(_activeFabricPresetId!).applyToParams(params);
+      }
+
+      final newObj = StudioObject(
+        id: 'manual_${++_manualIdCounter}',
+        brotherIndex: swatch.brotherFallbackIndex,
+        brotherName: swatch.name,
+        colorR: swatch.r,
+        colorG: swatch.g,
+        colorB: swatch.b,
+        visible: true,
+        isDarkOutline: false,
+        stitchType: StitchType.tatamiFill,
+        polygons: polys,
+        params: params,
+        hasFill: true,
+        strokeWidthMm: 0.0,
+      );
+      final newItem = StudioItem(
+        baseObject: newObj,
+        textMeta: baseMeta,
+        threadBrand: swatch.brand,
+        threadCode: swatch.code,
+        threadName: swatch.name,
+        fabricPresetId: _activeFabricPresetId,
+        hasFill: true,
+        strokeWidthMm: 0.0,
+      );
+
+      _pushUndo();
+      if (!hasExisting) {
+        final b = objectBounds(newObj);
+        _baseWidthMm = math.max(1.0, b.maxX - b.minX);
+        _baseHeightMm = math.max(1.0, b.maxY - b.minY);
+        _baseCenterX = (b.minX + b.maxX) * 0.5;
+        _baseCenterY = (b.minY + b.maxY) * 0.5;
+        _targetWidthMm = _baseWidthMm;
+        _targetHeightMm = _baseHeightMm;
+        _rotationDeg = 0.0;
+        _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
+        _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
+        _items = [newItem];
+      } else {
+        final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+        final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+        _items = [..._items, newItem];
+        _rebuildTransformedObjects();
+        final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+        final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+        _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+        _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      }
+
+      _selectedObjectIds = {newObj.id};
+      _selectedNodeHandle = null;
+      _activeTool = StudioTool.select;
+      _scheduleRegenerate(immediate: true);
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  /// Regenerates glyph polygons for an existing editable Text object.
+  Future<bool> updateObjectTextMeta(
+    String id,
+    StudioTextMeta nextMeta, {
+    bool immediate = true,
+  }) async {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].excluded || _items[idx].locked) return false;
+    if (nextMeta.text.trim().isEmpty) return false;
+
+    try {
+      final polys = await engine.generateTextPolygons(
+        text: nextMeta.text,
+        fontStyle: nextMeta.fontStyle,
+        fontSizeMm: nextMeta.fontSizeMm,
+        letterSpacingMm: nextMeta.letterSpacingMm,
+        alignment: nextMeta.alignment,
+        arcAngleDeg: nextMeta.arcAngleDeg,
+        arcRadiusMm: nextMeta.arcRadiusMm,
+        originX: nextMeta.originX,
+        originY: nextMeta.originY,
+      );
+      if (_disposed || polys.isEmpty) return false;
+
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+      if (immediate) {
+        _pushUndo();
+      } else {
+        _currentRevision = ++_revisionSeq;
+      }
+
+      final nextItems = List<StudioItem>.from(_items);
+      final item = nextItems[idx];
+      nextItems[idx] = item.copyWith(
+        baseObject: copyStudioObject(
+          item.baseObject,
+          polygons: polys,
+          satinRails: null,
+        ),
+        textMeta: nextMeta,
+      );
+      _items = nextItems;
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      _scheduleRegenerate(immediate: immediate);
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  /// Detaches editable text metadata while preserving all vector glyph polygons.
+  void convertTextToPaths(String id) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].excluded || _items[idx].locked) return;
+    if (_items[idx].textMeta == null) return;
+    _pushUndo();
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = nextItems[idx].copyWith(textMeta: null);
+    _items = nextItems;
+    _safeNotify();
+  }
+
+  /// Automatically converts selected unlocked objects into proper two-rail
+  /// Satin Columns with smooth mitered corners and cross-rungs via Rust.
+  Future<bool> convertSelectedToSatinColumn() async {
+    final targets = _items
+        .where(
+          (i) =>
+              !i.excluded &&
+              !i.locked &&
+              _selectedObjectIds.contains(i.id) &&
+              i.baseObject.polygons.isNotEmpty,
+        )
+        .toList(growable: false);
+    if (targets.isEmpty) return false;
+
+    final updates = <String, SatinRails>{};
+    try {
+      for (final item in targets) {
+        final width = item.strokeWidthMm > 0.6
+            ? item.strokeWidthMm
+            : item.baseObject.params.satinWidthMm;
+        final rails = await engine.autoConvertToSatin(
+          polygons: item.baseObject.polygons,
+          satinWidthMm: width,
+        );
+        if (_disposed) return false;
+        if (rails != null &&
+            rails.railA.length >= 2 &&
+            rails.railB.length >= 2) {
+          updates[item.id] = rails;
+        }
+      }
+      if (updates.isEmpty) return false;
+
+      _pushUndo();
+      _items = _items.map((item) {
+        final rails = updates[item.id];
+        if (rails == null) return item;
+        return item.copyWith(
+          baseObject: copyStudioObject(
+            item.baseObject,
+            stitchType: StitchType.satinColumn,
+            satinRails: rails,
+          ),
+          textMeta: null,
+          bezierPath: null,
+        );
+      }).toList();
+      _selectedNodeHandle = null;
+      _scheduleRegenerate(immediate: true);
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  void beginAngleEdit() {
+    if (_angleUndoPushed) return;
+    _angleUndoPushed = true;
+    _pushUndo();
+  }
+
+  void endAngleEdit() {
+    if (!_angleUndoPushed) return;
+    _angleUndoPushed = false;
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void updateObjectAngle(
+    String id,
+    double angleDeg, {
+    bool immediate = false,
+    bool recordUndo = true,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].locked) return;
+    final clamped = angleDeg.clamp(0.0, 180.0);
+    if ((_items[idx].baseObject.params.angleDeg - clamped).abs() < 0.05) {
+      return;
+    }
+    if (recordUndo) {
+      if (immediate) {
+        _pushUndo();
+      } else {
+        _currentRevision = ++_revisionSeq;
+      }
+    }
+    final nextItems = List<StudioItem>.from(_items);
+    final base = nextItems[idx].baseObject;
+    nextItems[idx] = nextItems[idx].copyWith(
+      baseObject: copyStudioObject(
+        base,
+        params: copyStitchParams(base.params, angleDeg: clamped),
+      ),
+    );
+    _items = nextItems;
+    _scheduleRegenerate(immediate: immediate);
+  }
+
+  /// Distributes distinct stitch angles across 2+ selected unlocked objects
+  /// (stepping smoothly across `45°`, `135°`, `0°`, `90°`, ...).
+  void spreadSelectedAngles() {
+    final targets = _items
+        .where((i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id))
+        .toList(growable: false);
+    if (targets.length < 2) return;
+
+    const cycle = <double>[45.0, 135.0, 0.0, 90.0];
+    final angleById = <String, double>{};
+    for (var i = 0; i < targets.length; i++) {
+      angleById[targets[i].id] = targets.length <= 4
+          ? cycle[i]
+          : ((i * 180.0) / targets.length) % 180.0;
+    }
+
+    _pushUndo();
+    _items = _items.map((item) {
+      final angle = angleById[item.id];
+      if (angle == null) return item;
+      return item.copyWith(
+        baseObject: copyStudioObject(
+          item.baseObject,
+          params: copyStitchParams(item.baseObject.params, angleDeg: angle),
+        ),
+      );
+    }).toList();
+    _scheduleRegenerate(immediate: true);
+  }
+
+  /// Inserts a cross-rung at the midpoint of the longest segment of `railA`
+  /// paired with the nearest point along `railB` so Satin angles can be tuned
+  /// interactively in Node Edit mode (`N`).
+  bool addSatinAngleRung(String id) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].excluded || _items[idx].locked) return false;
+    final sr = _items[idx].baseObject.satinRails;
+    if (sr == null || sr.railA.length < 2 || sr.railB.length < 2) return false;
+
+    var bestSeg = 0;
+    var bestLenSq = -1.0;
+    for (var i = 0; i < sr.railA.length - 1; i++) {
+      final a = sr.railA[i];
+      final b = sr.railA[i + 1];
+      final d2 = (b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y);
+      if (d2 > bestLenSq) {
+        bestLenSq = d2;
+        bestSeg = i;
+      }
+    }
+    if (bestLenSq < 1e-4) return false;
+
+    final a0 = sr.railA[bestSeg];
+    final a1 = sr.railA[bestSeg + 1];
+    final midA = Point2D(x: (a0.x + a1.x) * 0.5, y: (a0.y + a1.y) * 0.5);
+
+    var bestB = sr.railB.first;
+    var bestBD2 = double.infinity;
+    for (final bp in sr.railB) {
+      final d2 = (bp.x - midA.x) * (bp.x - midA.x) +
+          (bp.y - midA.y) * (bp.y - midA.y);
+      if (d2 < bestBD2) {
+        bestBD2 = d2;
+        bestB = bp;
+      }
+    }
+    final dx = bestB.x - midA.x;
+    final dy = bestB.y - midA.y;
+    final len = math.sqrt(dx * dx + dy * dy);
+    if (len < 0.05) return false;
+    final ux = dx / len;
+    final uy = dy / len;
+    const ext = 0.35;
+    final rung = Ring2D(
+      points: [
+        Point2D(x: midA.x - ux * ext, y: midA.y - uy * ext),
+        Point2D(x: bestB.x + ux * ext, y: bestB.y + uy * ext),
+      ],
+    );
+
+    _pushUndo();
+    final nextItems = List<StudioItem>.from(_items);
+    final base = nextItems[idx].baseObject;
+    nextItems[idx] = nextItems[idx].copyWith(
+      baseObject: copyStudioObject(
+        base,
+        satinRails: SatinRails(
+          railA: sr.railA,
+          railB: sr.railB,
+          rungs: [...sr.rungs, rung],
+          reverseMode: sr.reverseMode,
+        ),
+      ),
+    );
+    _items = nextItems;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Applies a Fabric Auto-Underlay Preset to the selection (when
+  /// [selectedOnly] is true and items are selected) or to the whole design.
+  void applyFabricPreset(
+    FabricPresetId presetId, {
+    bool selectedOnly = false,
+  }) {
+    final preset = FabricPresets.byId(presetId);
+    final useSelection = selectedOnly && _selectedObjectIds.isNotEmpty;
+
+    _pushUndo();
+    if (!useSelection) {
+      _activeFabricPresetId = presetId;
+    }
+    _items = _items.map((item) {
+      if (item.excluded || item.locked) return item;
+      if (useSelection && !_selectedObjectIds.contains(item.id)) return item;
+      return item.copyWith(
+        fabricPresetId: presetId,
+        baseObject: copyStudioObject(
+          item.baseObject,
+          params: preset.applyToParams(item.baseObject.params),
+        ),
+      );
+    }).toList();
+    _scheduleRegenerate(immediate: true);
+  }
+
+  /// Switches the active thread chart brand; when [convertExisting] is `true`,
+  /// remaps every unlocked active object to its perceptually nearest swatch.
+  void setActiveThreadBrand(
+    ThreadBrand brand, {
+    bool convertExisting = false,
+  }) {
+    if (_activeThreadBrand == brand && !convertExisting) return;
+    if (convertExisting) {
+      _pushUndo();
+      _activeThreadBrand = brand;
+      _items = _items.map((item) {
+        if (item.excluded || item.locked) return item;
+        final mapped = ThreadCharts.findNearest(
+          brand,
+          item.colorR,
+          item.colorG,
+          item.colorB,
+        );
+        return item.copyWith(
+          threadBrand: mapped.brand,
+          threadCode: mapped.code,
+          threadName: mapped.name,
+          baseObject: copyStudioObject(
+            item.baseObject,
+            brotherIndex: mapped.brotherFallbackIndex,
+            brotherName: mapped.name,
+            colorR: mapped.r,
+            colorG: mapped.g,
+            colorB: mapped.b,
+          ),
+        );
+      }).toList();
+      _scheduleRegenerate(immediate: true);
+    } else {
+      _activeThreadBrand = brand;
+      _currentRevision = ++_revisionSeq;
+      _safeNotify();
+    }
+  }
+
+  void updateObjectThreadSwatch(String id, ThreadSwatch swatch) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].locked) return;
+    _pushUndo();
+    final nextItems = List<StudioItem>.from(_items);
+    final base = nextItems[idx].baseObject;
+    nextItems[idx] = nextItems[idx].copyWith(
+      threadBrand: swatch.brand,
+      threadCode: swatch.code,
+      threadName: swatch.name,
+      baseObject: copyStudioObject(
+        base,
+        brotherIndex: swatch.brotherFallbackIndex,
+        brotherName: swatch.name,
+        colorR: swatch.r,
+        colorG: swatch.g,
+        colorB: swatch.b,
+      ),
+    );
+    _items = nextItems;
+    _syncActiveColorwayFromItems();
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void batchUpdateSelectedThreadSwatch(ThreadSwatch swatch) {
     if (_selectedObjectIds.isEmpty) return;
     _pushUndo();
     _items = _items.map((item) {
       if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
         return item.copyWith(
+          threadBrand: swatch.brand,
+          threadCode: swatch.code,
+          threadName: swatch.name,
           baseObject: copyStudioObject(
             item.baseObject,
-            brotherIndex: color.index,
-            brotherName: color.name,
-            colorR: color.r,
-            colorG: color.g,
-            colorB: color.b,
+            brotherIndex: swatch.brotherFallbackIndex,
+            brotherName: swatch.name,
+            colorR: swatch.r,
+            colorG: swatch.g,
+            colorB: swatch.b,
           ),
         );
       }
       return item;
     }).toList();
+    _syncActiveColorwayFromItems();
     _scheduleRegenerate(immediate: true);
+  }
+
+  Map<String, ColorwaySwatchOverride> _captureColorwaySwatches() {
+    final map = <String, ColorwaySwatchOverride>{};
+    for (final item in _items) {
+      if (!item.excluded) {
+        map[item.id] = ColorwaySwatchOverride.fromSwatch(item.threadSwatch);
+      }
+    }
+    return map;
+  }
+
+  void _syncActiveColorwayFromItems() {
+    if (_activeColorwayId == null) return;
+    final idx = _colorways.indexWhere((c) => c.id == _activeColorwayId);
+    if (idx < 0) return;
+    final next = List<StudioColorway>.from(_colorways);
+    next[idx] = next[idx].copyWith(
+      swatchesByObjectId: _captureColorwaySwatches(),
+    );
+    _colorways = next;
+  }
+
+  /// Saves the current active items' thread colors as a named [StudioColorway].
+  void saveCurrentAsColorway(String name, {bool isDarkGarment = false}) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    _pushUndo();
+    final next = List<StudioColorway>.from(_colorways);
+    if (next.isEmpty && trimmed.toLowerCase() != 'original') {
+      next.add(
+        StudioColorway(
+          id: 'cw_${++_colorwayCounter}',
+          name: 'Original',
+          swatchesByObjectId: _captureColorwaySwatches(),
+          isDarkGarment: !_lightFabric,
+        ),
+      );
+    }
+    final cw = StudioColorway(
+      id: 'cw_${++_colorwayCounter}',
+      name: trimmed,
+      swatchesByObjectId: _captureColorwaySwatches(),
+      isDarkGarment: isDarkGarment,
+    );
+    next.add(cw);
+    _colorways = next;
+    _activeColorwayId = cw.id;
+    _safeNotify();
+  }
+
+  /// Creates and immediately activates a Light Garment or Dark Garment colorway
+  /// without duplicating the project file.
+  void createGarmentColorway({
+    required bool darkGarment,
+    required String name,
+  }) {
+    _pushUndo();
+    final next = List<StudioColorway>.from(_colorways);
+    if (next.isEmpty) {
+      next.add(
+        StudioColorway(
+          id: 'cw_${++_colorwayCounter}',
+          name: 'Original',
+          swatchesByObjectId: _captureColorwaySwatches(),
+          isDarkGarment: !_lightFabric,
+        ),
+      );
+    }
+
+    final swatches = <String, ColorwaySwatchOverride>{};
+    final brand = _activeThreadBrand;
+    final lightThread = ThreadCharts.findNearest(brand, 244, 244, 240);
+    final darkThread = ThreadCharts.findNearest(brand, 15, 15, 15);
+
+    final nextItems = _items.map((item) {
+      if (item.excluded) return item;
+      final lum = 0.2126 * item.colorR + 0.7152 * item.colorG + 0.0722 * item.colorB;
+      var target = item.threadSwatch;
+      if (darkGarment && lum < 55.0) {
+        target = lightThread;
+      } else if (!darkGarment && lum > 215.0 && item.baseObject.isDarkOutline) {
+        target = darkThread;
+      }
+      swatches[item.id] = ColorwaySwatchOverride.fromSwatch(target);
+      if (item.locked) return item;
+      return item.copyWith(
+        threadBrand: target.brand,
+        threadCode: target.code,
+        threadName: target.name,
+        baseObject: copyStudioObject(
+          item.baseObject,
+          brotherIndex: target.brotherFallbackIndex,
+          brotherName: target.name,
+          colorR: target.r,
+          colorG: target.g,
+          colorB: target.b,
+        ),
+      );
+    }).toList();
+
+    final cw = StudioColorway(
+      id: 'cw_${++_colorwayCounter}',
+      name: name.trim().isEmpty
+          ? (darkGarment ? 'Dark Garment' : 'Light Garment')
+          : name.trim(),
+      swatchesByObjectId: swatches,
+      isDarkGarment: darkGarment,
+    );
+    next.add(cw);
+    _colorways = next;
+    _activeColorwayId = cw.id;
+    _items = nextItems;
+    _lightFabric = !darkGarment;
+    _scheduleRegenerate(immediate: true);
+  }
+
+  /// Switches the project to an existing named [StudioColorway].
+  void applyColorway(String colorwayId) {
+    final idx = _colorways.indexWhere((c) => c.id == colorwayId);
+    if (idx < 0) return;
+    final cw = _colorways[idx];
+    _pushUndo();
+    _activeColorwayId = cw.id;
+    _lightFabric = !cw.isDarkGarment;
+    _items = _items.map((item) {
+      if (item.excluded || item.locked) return item;
+      final ov = cw.swatchesByObjectId[item.id];
+      if (ov == null) return item;
+      return item.copyWith(
+        threadBrand: ov.brand,
+        threadCode: ov.code,
+        threadName: ov.name,
+        baseObject: copyStudioObject(
+          item.baseObject,
+          brotherIndex: ov.brotherIndex,
+          brotherName: ov.name,
+          colorR: ov.r,
+          colorG: ov.g,
+          colorB: ov.b,
+        ),
+      );
+    }).toList();
+    _scheduleRegenerate(immediate: true);
+  }
+
+  /// Removes a saved colorway from the project.
+  void deleteColorway(String colorwayId) {
+    final idx = _colorways.indexWhere((c) => c.id == colorwayId);
+    if (idx < 0) return;
+    _pushUndo();
+    final next = List<StudioColorway>.from(_colorways)..removeAt(idx);
+    _colorways = next;
+    if (_activeColorwayId == colorwayId) {
+      _activeColorwayId = next.isNotEmpty ? next.first.id : null;
+    }
+    _safeNotify();
   }
 
   // ---------------------------------------------------------------------------
@@ -2833,6 +3503,7 @@ class StudioController extends ChangeNotifier {
   void batchUpdateSelectedAngle(
     double angleDeg, {
     bool immediate = false,
+    bool recordUndo = true,
   }) {
     if (_selectedObjectIds.isEmpty) return;
     final clamped = angleDeg.clamp(0.0, 180.0);
@@ -2840,10 +3511,12 @@ class StudioController extends ChangeNotifier {
       (i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id),
     );
     if (!hasTarget) return;
-    if (immediate) {
-      _pushUndo();
-    } else {
-      _currentRevision = ++_revisionSeq;
+    if (recordUndo) {
+      if (immediate) {
+        _pushUndo();
+      } else {
+        _currentRevision = ++_revisionSeq;
+      }
     }
     _items = _items.map((item) {
       if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
@@ -2891,6 +3564,11 @@ class StudioController extends ChangeNotifier {
                 pivotY: pivotY,
                 horizontal: horizontal,
               ),
+        textMeta: item.textMeta?.flip(
+          pivotX: pivotX,
+          pivotY: pivotY,
+          horizontal: horizontal,
+        ),
       );
     }).toList();
     _scheduleRegenerate(immediate: true);
@@ -2948,6 +3626,7 @@ class StudioController extends ChangeNotifier {
         bezierPath: item.bezierPath == null
             ? null
             : translateBezierPath(item.bezierPath!, d.dx, d.dy),
+        textMeta: item.textMeta?.translate(d.dx, d.dy),
       );
     }).toList();
     _rebuildTransformedObjects();
@@ -3185,6 +3864,10 @@ class StudioController extends ChangeNotifier {
       offsetYMm: _offsetYMm,
       rotationDeg: _rotationDeg,
       items: List<StudioItem>.from(_items),
+      activeThreadBrand: _activeThreadBrand,
+      activeFabricPresetId: _activeFabricPresetId,
+      colorways: List<StudioColorway>.from(_colorways),
+      activeColorwayId: _activeColorwayId,
     );
   }
 
@@ -3238,6 +3921,20 @@ class StudioController extends ChangeNotifier {
     _rotationDeg = doc.rotationDeg;
     _offsetXMm = doc.offsetXMm;
     _offsetYMm = doc.offsetYMm;
+    _activeThreadBrand = doc.activeThreadBrand;
+    _activeFabricPresetId = doc.activeFabricPresetId;
+    _colorways = List<StudioColorway>.from(doc.colorways);
+    _activeColorwayId = doc.activeColorwayId;
+    var maxCwId = _colorwayCounter;
+    final cwPattern = RegExp(r'^cw_(\d+)$');
+    for (final cw in _colorways) {
+      final m = cwPattern.firstMatch(cw.id);
+      if (m != null) {
+        final parsed = int.tryParse(m.group(1)!) ?? 0;
+        if (parsed > maxCwId) maxCwId = parsed;
+      }
+    }
+    _colorwayCounter = maxCwId;
     _traceConfig = copyTraceConfig(_traceConfig, targetWidthMm: _targetWidthMm);
 
     // Advance manual and group ID counters past any loaded `manual_<N>` / `G<N>`.
@@ -3337,6 +4034,11 @@ class StudioController extends ChangeNotifier {
     _rotationDeg = 0.0;
     _offsetXMm = 0.0;
     _offsetYMm = 0.0;
+    _activeThreadBrand = ThreadBrand.brother;
+    _activeFabricPresetId = null;
+    _colorways = const [];
+    _activeColorwayId = null;
+    _angleUndoPushed = false;
     _selectedObjectIds = const {};
     _selectedNodeHandle = null;
     _draftPoints = const [];

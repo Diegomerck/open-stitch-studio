@@ -610,6 +610,10 @@ class _StudioScreenState extends State<StudioScreen> {
       _controller.setActiveTool(StudioTool.nodeEdit);
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyT) {
+      _controller.setActiveTool(StudioTool.drawText);
+      return KeyEventResult.handled;
+    }
     if (_controller.workspaceMode == StudioWorkspaceMode.vector) {
       if (key == LogicalKeyboardKey.keyB) {
         _controller.setActiveTool(StudioTool.drawBezier);
