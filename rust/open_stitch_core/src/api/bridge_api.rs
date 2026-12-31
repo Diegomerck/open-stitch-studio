@@ -1,0 +1,116 @@
+use anyhow::Result;
+
+pub use crate::geom::boolean::BooleanOpKind;
+pub use crate::model::element::{
+    MachineConfig, ReverseRailsMode, SatinMethod, SatinRails, SatinSplitMethod, StitchParams,
+    StitchType, StudioObject,
+};
+pub use crate::model::geometry::{
+    BezCmd, Bounds2D, Point2D, Polygon2D, Ring2D, VectorDocument, VectorShape, VectorSubPath,
+};
+pub use crate::model::palette::BrotherColorMatch;
+pub use crate::model::stitch_plan::{StitchColorBlock, StitchKind, StitchPlan};
+pub use crate::trace::vtracer_engine::{TraceClusteringMode, TraceConfig};
+
+/// Returns the `open_stitch_core` crate version string.
+#[flutter_rust_bridge::frb(sync)]
+pub fn open_stitch_core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Traces encoded PNG/JPEG image bytes using `vtracer` 1.0 in seam-free cutout mode.
+pub fn trace_image(image_bytes: Vec<u8>, config: TraceConfig) -> Result<VectorDocument> {
+    crate::trace::vtracer_engine::trace_image(&image_bytes, &config)
+}
+
+/// Imports an SVG document into our millimeter `VectorDocument` IR.
+pub fn import_svg(svg_text: String, target_width_mm: f64) -> Result<VectorDocument> {
+    crate::trace::svg_import::import_svg(&svg_text, target_width_mm)
+}
+
+/// Matches an RGB color to the canonical 64-color Brother PEC thread palette.
+#[flutter_rust_bridge::frb(sync)]
+pub fn match_brother_color(r: u8, g: u8, b: u8) -> BrotherColorMatch {
+    crate::model::palette::find_nearest(r, g, b).into()
+}
+
+/// Generates a routed, lock-stitched, machine-constrained `StitchPlan` from studio objects.
+pub fn generate_stitches(
+    objects: Vec<StudioObject>,
+    machine: MachineConfig,
+) -> Result<StitchPlan> {
+    Ok(crate::routing::autoroute::generate_stitch_plan(
+        &objects, &machine,
+    ))
+}
+
+/// Converts a traced/imported `VectorDocument` into studio objects and generates stitches.
+pub fn generate_stitches_from_document(
+    doc: VectorDocument,
+    defaults: StitchParams,
+    machine: MachineConfig,
+) -> Result<StitchPlan> {
+    let objects = crate::routing::autoroute::objects_from_document(&doc, &defaults);
+    Ok(crate::routing::autoroute::generate_stitch_plan(
+        &objects, &machine,
+    ))
+}
+
+/// Returns the MST + shortest-branch-first DFS sew-out order of object IDs.
+#[flutter_rust_bridge::frb(sync)]
+pub fn autoroute_object_order(objects: Vec<StudioObject>) -> Vec<String> {
+    crate::routing::autoroute::autoroute_object_order(&objects)
+}
+
+/// Exports a `StitchPlan` to a valid binary Brother `#PES0001` buffer.
+pub fn export_pes(
+    plan: StitchPlan,
+    label: String,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
+) -> Result<Vec<u8>> {
+    crate::export::pes::export_pes(&plan, &label, offset_x_mm, offset_y_mm)
+}
+
+/// Exports a `StitchPlan` to a valid binary Tajima `.DST` buffer.
+pub fn export_dst(
+    plan: StitchPlan,
+    label: String,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
+) -> Result<Vec<u8>> {
+    crate::export::dst::export_dst(&plan, &label, offset_x_mm, offset_y_mm)
+}
+
+/// Exports a `StitchPlan` to a valid binary Janome `.JEF` buffer.
+pub fn export_jef(
+    plan: StitchPlan,
+    label: String,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
+) -> Result<Vec<u8>> {
+    crate::export::jef::export_jef(&plan, &label, offset_x_mm, offset_y_mm)
+}
+
+/// Applies a 2D boolean operation (`Union`, `Difference`, or `Intersect`) to
+/// two closed polygon sets using `cavalier_contours`.
+pub fn boolean_polygons(
+    subject: Vec<Polygon2D>,
+    clip: Vec<Polygon2D>,
+    op: BooleanOpKind,
+) -> Result<Vec<Polygon2D>> {
+    Ok(crate::geom::boolean::boolean_polygon_sets(
+        &subject, &clip, op,
+    ))
+}
+
+/// Simplifies a list of polygons using Ramer–Douglas–Peucker in millimeters.
+#[flutter_rust_bridge::frb(sync)]
+pub fn simplify_polygons(polygons: Vec<Polygon2D>, tolerance_mm: f64) -> Vec<Polygon2D> {
+    crate::geom::simplify::simplify_polygons(&polygons, tolerance_mm)
+}
+
+/// Exports visible vector layers from `objects` as a standalone millimeter SVG.
+pub fn export_svg(objects: Vec<StudioObject>, label: String) -> Result<String> {
+    crate::export::svg::export_svg(&objects, &label)
+}

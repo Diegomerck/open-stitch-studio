@@ -1,0 +1,2431 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
+
+import '../exporters/brother_palette.dart';
+import '../models/machine_preset.dart';
+import '../src/rust/geom/boolean.dart';
+import '../src/rust/model/element.dart';
+import '../src/rust/model/geometry.dart';
+import '../src/rust/model/stitch_plan.dart';
+import '../src/rust/trace/vtracer_engine.dart';
+import 'studio_engine.dart';
+import 'studio_models.dart';
+
+class _StudioSnapshot {
+  const _StudioSnapshot({
+    required this.items,
+    required this.selectedObjectIds,
+    required this.baseWidthMm,
+    required this.baseHeightMm,
+    required this.baseCenterX,
+    required this.baseCenterY,
+    required this.targetWidthMm,
+    required this.targetHeightMm,
+    required this.rotationDeg,
+    required this.offsetXMm,
+    required this.offsetYMm,
+    required this.designLabel,
+  });
+
+  final List<StudioItem> items;
+  final Set<String> selectedObjectIds;
+  final double baseWidthMm;
+  final double baseHeightMm;
+  final double baseCenterX;
+  final double baseCenterY;
+  final double targetWidthMm;
+  final double targetHeightMm;
+  final double rotationDeg;
+  final double offsetXMm;
+  final double offsetYMm;
+  final String designLabel;
+}
+
+/// Central state controller for the docked Wilcom/Inkscape-style Studio.
+///
+/// Orchestrates `open_stitch_core` calls (`traceImage`, `importSvg`,
+/// `generateStitches`, `autorouteObjectOrder`, `exportPes`), Undo/Redo history,
+/// selection, view toggles, physical transforms, and machine constraints.
+class StudioController extends ChangeNotifier {
+  StudioController({
+    StudioEngine? engine,
+    MachinePreset initialMachinePreset = MachinePresets.defaultPreset,
+  })  : engine = engine ?? const RustStudioEngine(),
+        _machinePreset = initialMachinePreset,
+        _targetWidthMm = initialMachinePreset.safeDefaultTargetWidthMm,
+        _targetHeightMm = initialMachinePreset.safeDefaultTargetWidthMm,
+        _traceConfig = defaultTraceConfig(
+          targetWidthMm: initialMachinePreset.safeDefaultTargetWidthMm,
+        );
+
+  final StudioEngine engine;
+
+  static const int _maxHistory = 40;
+  static const Duration _regenDebounce = Duration(milliseconds: 80);
+
+  MachinePreset _machinePreset;
+
+  // Source asset metadata (for re-tracing with updated vtracer params).
+  Uint8List? _sourceImageBytes;
+  String? _sourceSvgText;
+  String? _sourceFileName;
+  bool _isSvgSource = false;
+  int _sourceWidthPx = 0;
+  int _sourceHeightPx = 0;
+
+  // Tracing configuration.
+  TraceConfig _traceConfig;
+
+  // Document objects & generated stitch plan.
+  List<StudioItem> _items = const [];
+  List<StudioObject> _transformedActiveObjects = const [];
+  Bounds2D _activeBounds =
+      const Bounds2D(minX: 0, minY: 0, maxX: 0, maxY: 0);
+  StitchPlan? _stitchPlan;
+  Map<String, int> _objectStitchCounts = const {};
+
+  // Transform & metadata.
+  String _designLabel = 'OPEN_STITCH';
+  double _baseWidthMm = 0.0;
+  double _baseHeightMm = 0.0;
+  double _baseCenterX = 0.0;
+  double _baseCenterY = 0.0;
+  double _targetWidthMm;
+  double _targetHeightMm;
+  bool _lockAspectRatio = true;
+  double _rotationDeg = 0.0;
+  double _offsetXMm = 0.0;
+  double _offsetYMm = 0.0;
+  bool _isDraggingOffset = false;
+
+  // Workspace dual-mode & tool/selection state.
+  StudioWorkspaceMode _workspaceMode = StudioWorkspaceMode.stitch;
+  StudioTool _activeTool = StudioTool.select;
+  Set<String> _selectedObjectIds = const {};
+
+  // Manual drawing draft (`R`, `S`, `F`) & vector shape primitive options.
+  List<Point2D> _draftPoints = const [];
+  int _manualIdCounter = 0;
+  int _groupCounter = 0;
+  BrotherThreadColor? _customDrawColor;
+  int _polygonSides = 5;
+  bool _polygonStarMode = false;
+  double _starInnerRatio = 0.45;
+
+  // Live node-edit drag & selection state (`N`).
+  bool _isDraggingNode = false;
+  NodeHandleRef? _selectedNodeHandle;
+
+  // Slow Redraw / Stitch-Out Simulator state.
+  bool _simulatorVisible = false;
+  bool _simulatorPlaying = false;
+  double _simulatorSpeed = 10.0;
+  SimulatorTimeline _simulatorTimeline = SimulatorTimeline.empty;
+  final ValueNotifier<int> simulatorStitchNotifier = ValueNotifier<int>(0);
+
+  // View toggles.
+  bool _lightFabric = true;
+  bool _trueView = true;
+  bool _showVectors = false;
+  bool _showNeedleDrops = false;
+  bool _showJumps = false;
+  bool _showGrid = true;
+  bool _showHoop = true;
+
+  // Status & concurrency control.
+  bool _isBusy = false;
+  String? _lastError;
+  int _genNonce = 0;
+  Timer? _debounceTimer;
+  bool _disposed = false;
+
+  // Undo / Redo history.
+  final List<_StudioSnapshot> _undoStack = [];
+  final List<_StudioSnapshot> _redoStack = [];
+
+  // ---------------------------------------------------------------------------
+  // Getters
+  // ---------------------------------------------------------------------------
+
+  MachinePreset get machinePreset => _machinePreset;
+  Uint8List? get sourceImageBytes => _sourceImageBytes;
+  String? get sourceSvgText => _sourceSvgText;
+  String? get sourceFileName => _sourceFileName;
+  bool get isSvgSource => _isSvgSource;
+  bool get hasRasterSource => _sourceImageBytes != null && !_isSvgSource;
+  int get sourceWidthPx => _sourceWidthPx;
+  int get sourceHeightPx => _sourceHeightPx;
+
+  TraceConfig get traceConfig => _traceConfig;
+
+  List<StudioItem> get allItems => List.unmodifiable(_items);
+
+  List<StudioItem> get activeItems =>
+      _items.where((i) => !i.excluded).toList(growable: false);
+
+  List<StudioItem> get excludedItems =>
+      _items.where((i) => i.excluded).toList(growable: false);
+
+  int get excludedCount => _items.where((i) => i.excluded).length;
+
+  List<StudioObject> get transformedActiveObjects =>
+      _transformedActiveObjects;
+
+  List<StudioObject> get visibleTransformedObjects => _items
+      .where((i) => !i.excluded && i.visible)
+      .map((i) {
+        final idx = _transformedActiveObjects.indexWhere((o) => o.id == i.id);
+        return idx >= 0 ? _transformedActiveObjects[idx] : i.baseObject;
+      })
+      .toList(growable: false);
+
+  Bounds2D get activeBounds => _activeBounds;
+  double get _activeBoundsWidth => _activeBounds.maxX - _activeBounds.minX;
+  double get _activeBoundsHeight => _activeBounds.maxY - _activeBounds.minY;
+
+  StitchPlan? get stitchPlan => _stitchPlan;
+
+  int stitchCountFor(String objectId) => _objectStitchCounts[objectId] ?? 0;
+
+  String get designLabel => _designLabel;
+  double get baseWidthMm => _baseWidthMm;
+  double get baseHeightMm => _baseHeightMm;
+  double get targetWidthMm => _targetWidthMm;
+  double get targetHeightMm => _targetHeightMm;
+  bool get lockAspectRatio => _lockAspectRatio;
+  double get rotationDeg => _rotationDeg;
+  double get offsetXMm => _offsetXMm;
+  double get offsetYMm => _offsetYMm;
+
+  /// Effective rendered width in mm (from stitch plan when present).
+  double get effectiveWidthMm {
+    final plan = _stitchPlan;
+    if (plan != null && plan.widthMm > 0) return plan.widthMm;
+    return _activeBoundsWidth > 0 ? _activeBoundsWidth : 0.0;
+  }
+
+  /// Effective rendered height in mm (from stitch plan when present).
+  double get effectiveHeightMm {
+    final plan = _stitchPlan;
+    if (plan != null && plan.heightMm > 0) return plan.heightMm;
+    return _activeBoundsHeight > 0 ? _activeBoundsHeight : 0.0;
+  }
+
+  bool get exceedsHoop {
+    final plan = _stitchPlan;
+    final w = plan != null && plan.widthMm > 0 ? plan.widthMm : _activeBoundsWidth;
+    final h = plan != null && plan.heightMm > 0 ? plan.heightMm : _activeBoundsHeight;
+    if (w <= 0 && h <= 0) return false;
+    final halfW = w * 0.5 + _offsetXMm.abs();
+    final halfH = h * 0.5 + _offsetYMm.abs();
+    return (plan?.exceedsHoop ?? false) ||
+        halfW > _machinePreset.hoopWidthMm * 0.5 + 0.05 ||
+        halfH > _machinePreset.hoopHeightMm * 0.5 + 0.05;
+  }
+
+  StudioWorkspaceMode get workspaceMode => _workspaceMode;
+  StudioTool get activeTool => _activeTool;
+  Set<String> get selectedObjectIds => Set.unmodifiable(_selectedObjectIds);
+  Set<String> get lockedObjectIds => _items
+      .where((i) => !i.excluded && i.locked)
+      .map((i) => i.id)
+      .toSet();
+  NodeHandleRef? get selectedNodeHandle => _selectedNodeHandle;
+  bool get canUngroupSelection => selectedItems.any((i) => i.groupId != null);
+
+  bool get isDrawingTool =>
+      _activeTool == StudioTool.drawRunning ||
+      _activeTool == StudioTool.drawSatin ||
+      _activeTool == StudioTool.drawTatami;
+
+  bool get isVectorShapeTool =>
+      _activeTool == StudioTool.drawRect ||
+      _activeTool == StudioTool.drawEllipse ||
+      _activeTool == StudioTool.drawPolygon;
+
+  int get polygonSides => _polygonSides;
+  bool get polygonStarMode => _polygonStarMode;
+  double get starInnerRatio => _starInnerRatio;
+
+  void setPolygonSides(int sides) {
+    final next = sides.clamp(3, 12);
+    if (_polygonSides == next) return;
+    _polygonSides = next;
+    _safeNotify();
+  }
+
+  void setPolygonStarMode(bool star) {
+    if (_polygonStarMode == star) return;
+    _polygonStarMode = star;
+    _safeNotify();
+  }
+
+  void setStarInnerRatio(double ratio) {
+    final next = ratio.clamp(0.20, 0.85);
+    if ((_starInnerRatio - next).abs() < 1e-4) return;
+    _starInnerRatio = next;
+    _safeNotify();
+  }
+
+  List<Point2D> get draftPoints => List.unmodifiable(_draftPoints);
+  bool get isDrawingDraft => _draftPoints.isNotEmpty;
+  int get minPointsForActiveDrawTool =>
+      _activeTool == StudioTool.drawTatami ? 3 : 2;
+  bool get canFinishDraft =>
+      isDrawingTool && _draftPoints.length >= minPointsForActiveDrawTool;
+
+  BrotherThreadColor get activeDrawColor {
+    if (_customDrawColor != null) return _customDrawColor!;
+    return (_activeTool == StudioTool.drawTatami || isVectorShapeTool)
+        ? BrotherPalette.byIndex(58) // Harvest Gold
+        : BrotherPalette.byIndex(20); // Black
+  }
+
+  bool get simulatorVisible => _simulatorVisible;
+  bool get simulatorPlaying => _simulatorPlaying;
+  double get simulatorSpeed => _simulatorSpeed;
+  SimulatorTimeline get simulatorTimeline => _simulatorTimeline;
+  int get simulatorStitchIndex => simulatorStitchNotifier.value;
+
+  StudioItem? get singleSelectedItem {
+    if (_selectedObjectIds.length != 1) return null;
+    final id = _selectedObjectIds.first;
+    for (final item in _items) {
+      if (item.id == id && !item.excluded) return item;
+    }
+    return null;
+  }
+
+  List<StudioItem> get selectedItems => _items
+      .where((i) => !i.excluded && _selectedObjectIds.contains(i.id))
+      .toList(growable: false);
+
+  bool get lightFabric => _lightFabric;
+  bool get trueView => _trueView;
+  bool get showVectors => _showVectors;
+  bool get showNeedleDrops => _showNeedleDrops;
+  bool get showJumps => _showJumps;
+  bool get showGrid => _showGrid;
+  bool get showHoop => _showHoop;
+
+  bool get isBusy => _isBusy;
+  String? get lastError => _lastError;
+
+  bool get canUndo => _undoStack.isNotEmpty;
+  bool get canRedo => _redoStack.isNotEmpty;
+
+  bool get canExportStitches =>
+      _stitchPlan != null && _stitchPlan!.totalStitches > 0;
+
+  bool get canExportSvg => visibleTransformedObjects.isNotEmpty;
+
+  bool get canExport => canExportStitches || canExportSvg;
+
+  bool get canSaveProject => _items.isNotEmpty;
+
+  bool get canRunBooleanOps {
+    var closedCount = 0;
+    for (final item in selectedItems) {
+      if (item.locked) continue;
+      if (item.baseObject.polygons.any((p) => !isOpenPolygon(p))) {
+        closedCount++;
+        if (closedCount >= 2) return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _debounceTimer?.cancel();
+    simulatorStitchNotifier.dispose();
+    super.dispose();
+  }
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void clearError() {
+    if (_lastError == null) return;
+    _lastError = null;
+    _safeNotify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Machine preset sync
+  // ---------------------------------------------------------------------------
+
+  void updateMachinePreset(MachinePreset preset) {
+    if (_machinePreset == preset) return;
+    _machinePreset = preset;
+    if (_items.isEmpty) {
+      _targetWidthMm = preset.safeDefaultTargetWidthMm;
+      _targetHeightMm = _targetWidthMm;
+      _traceConfig = copyTraceConfig(
+        _traceConfig,
+        targetWidthMm: _targetWidthMm,
+      );
+      _safeNotify();
+      return;
+    }
+    _scheduleRegenerate(immediate: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // History (Undo / Redo)
+  // ---------------------------------------------------------------------------
+
+  _StudioSnapshot _captureSnapshot() => _StudioSnapshot(
+        items: List<StudioItem>.from(_items),
+        selectedObjectIds: Set<String>.from(_selectedObjectIds),
+        baseWidthMm: _baseWidthMm,
+        baseHeightMm: _baseHeightMm,
+        baseCenterX: _baseCenterX,
+        baseCenterY: _baseCenterY,
+        targetWidthMm: _targetWidthMm,
+        targetHeightMm: _targetHeightMm,
+        rotationDeg: _rotationDeg,
+        offsetXMm: _offsetXMm,
+        offsetYMm: _offsetYMm,
+        designLabel: _designLabel,
+      );
+
+  void _pushUndo() {
+    _undoStack.add(_captureSnapshot());
+    if (_undoStack.length > _maxHistory) {
+      _undoStack.removeAt(0);
+    }
+    _redoStack.clear();
+  }
+
+  void _applySnapshot(_StudioSnapshot snap) {
+    _items = List<StudioItem>.from(snap.items);
+    _selectedObjectIds = Set<String>.from(snap.selectedObjectIds);
+    _selectedNodeHandle = null;
+    _baseWidthMm = snap.baseWidthMm;
+    _baseHeightMm = snap.baseHeightMm;
+    _baseCenterX = snap.baseCenterX;
+    _baseCenterY = snap.baseCenterY;
+    _targetWidthMm = snap.targetWidthMm;
+    _targetHeightMm = snap.targetHeightMm;
+    _rotationDeg = snap.rotationDeg;
+    _offsetXMm = snap.offsetXMm;
+    _offsetYMm = snap.offsetYMm;
+    _designLabel = snap.designLabel;
+    _rebuildTransformedObjects();
+  }
+
+  Future<void> undo() async {
+    if (_undoStack.isEmpty) return;
+    _redoStack.add(_captureSnapshot());
+    final snap = _undoStack.removeLast();
+    _applySnapshot(snap);
+    _safeNotify();
+    await regenerateStitches(immediate: true);
+  }
+
+  Future<void> redo() async {
+    if (_redoStack.isEmpty) return;
+    _undoStack.add(_captureSnapshot());
+    final snap = _redoStack.removeLast();
+    _applySnapshot(snap);
+    _safeNotify();
+    await regenerateStitches(immediate: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Import & Tracing
+  // ---------------------------------------------------------------------------
+
+  Future<void> importImageBytes(
+    Uint8List bytes, {
+    required String fileName,
+  }) async {
+    _lastError = null;
+    _isBusy = true;
+    _safeNotify();
+
+    try {
+      final baseName = fileName.replaceAll(RegExp(r'\.[^.]+$'), '');
+      final traceTarget = _machinePreset.safeDefaultTargetWidthMm;
+      final config = copyTraceConfig(_traceConfig, targetWidthMm: traceTarget);
+      final doc = await engine.traceImage(imageBytes: bytes, config: config);
+
+      _sourceImageBytes = bytes;
+      _sourceSvgText = null;
+      _sourceFileName = fileName;
+      _isSvgSource = false;
+      _traceConfig = config;
+      _designLabel = sanitizeDesignLabel(baseName);
+      _applyVectorDocument(doc);
+      await _runGenerateStitchesNow();
+    } catch (e) {
+      _lastError = e.toString();
+      _isBusy = false;
+      _safeNotify();
+    }
+  }
+
+  Future<void> importSvgText(
+    String svgText, {
+    required String fileName,
+  }) async {
+    _lastError = null;
+    _isBusy = true;
+    _safeNotify();
+
+    try {
+      final baseName = fileName.replaceAll(RegExp(r'\.[^.]+$'), '');
+      final targetW = _machinePreset.safeDefaultTargetWidthMm;
+      final doc = await engine.importSvg(
+        svgText: svgText,
+        targetWidthMm: targetW,
+      );
+
+      _sourceImageBytes = null;
+      _sourceSvgText = svgText;
+      _sourceFileName = fileName;
+      _isSvgSource = true;
+      _designLabel = sanitizeDesignLabel(baseName);
+      _traceConfig = copyTraceConfig(_traceConfig, targetWidthMm: targetW);
+      _applyVectorDocument(doc);
+      await _runGenerateStitchesNow();
+    } catch (e) {
+      _lastError = e.toString();
+      _isBusy = false;
+      _safeNotify();
+    }
+  }
+
+  Future<void> loadBuiltInSample() async {
+    final bytes = createSampleEmblemPng();
+    await importImageBytes(bytes, fileName: 'sample_emblem.png');
+  }
+
+  Future<void> retraceSourceImage() async {
+    if (_sourceImageBytes != null && !_isSvgSource) {
+      _lastError = null;
+      _isBusy = true;
+      _safeNotify();
+      try {
+        final doc = await engine.traceImage(
+          imageBytes: _sourceImageBytes!,
+          config: _traceConfig,
+        );
+        _pushUndo();
+        _applyVectorDocument(doc);
+        await _runGenerateStitchesNow();
+      } catch (e) {
+        _lastError = e.toString();
+        _isBusy = false;
+        _safeNotify();
+      }
+    } else if (_sourceSvgText != null && _isSvgSource) {
+      _lastError = null;
+      _isBusy = true;
+      _safeNotify();
+      try {
+        final doc = await engine.importSvg(
+          svgText: _sourceSvgText!,
+          targetWidthMm: _traceConfig.targetWidthMm,
+        );
+        _pushUndo();
+        _applyVectorDocument(doc);
+        await _runGenerateStitchesNow();
+      } catch (e) {
+        _lastError = e.toString();
+        _isBusy = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  void updateTraceConfig(TraceConfig nextConfig) {
+    _traceConfig = nextConfig;
+    _safeNotify();
+  }
+
+  void _applyVectorDocument(VectorDocument doc) {
+    _sourceWidthPx = doc.sourceWidthPx;
+    _sourceHeightPx = doc.sourceHeightPx;
+
+    final defaults = copyStitchParams(
+      defaultStitchParams(),
+      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+    );
+    final rawObjects = studioObjectsFromVectorDocument(doc, defaults);
+    _items = rawObjects.map((o) => StudioItem(baseObject: o)).toList();
+
+    final bounds = computeObjectsBounds(rawObjects);
+    final bw = math.max(0.0, bounds.maxX - bounds.minX);
+    final bh = math.max(0.0, bounds.maxY - bounds.minY);
+    _baseWidthMm = bw > 0 ? bw : doc.widthMm;
+    _baseHeightMm = bh > 0 ? bh : doc.heightMm;
+    _baseCenterX = (bounds.minX + bounds.maxX) * 0.5;
+    _baseCenterY = (bounds.minY + bounds.maxY) * 0.5;
+
+    final aspect = _baseWidthMm > 0 ? _baseHeightMm / _baseWidthMm : 1.0;
+    final safeW = _machinePreset.safeTargetWidthForAspect(aspect);
+    _targetWidthMm = safeW;
+    _targetHeightMm = (safeW * aspect).clamp(5.0, 360.0);
+    _rotationDeg = 0.0;
+    _offsetXMm = 0.0;
+    _offsetYMm = 0.0;
+    _selectedObjectIds = const {};
+    _selectedNodeHandle = null;
+    _draftPoints = const [];
+    _groupCounter = 0;
+    _isDraggingNode = false;
+    _simulatorTimeline = SimulatorTimeline.empty;
+    simulatorStitchNotifier.value = 0;
+    _simulatorPlaying = false;
+    _undoStack.clear();
+    _redoStack.clear();
+    _rebuildTransformedObjects();
+  }
+
+  void _rebuildTransformedObjects() {
+    final active = _items.where((i) => !i.excluded).toList(growable: false);
+    if (active.isEmpty) {
+      _transformedActiveObjects = const [];
+      _activeBounds = const Bounds2D(minX: 0, minY: 0, maxX: 0, maxY: 0);
+      return;
+    }
+
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+
+    _transformedActiveObjects = active
+        .map(
+          (i) => transformStudioObject(
+            i.baseObject,
+            centerX: _baseCenterX,
+            centerY: _baseCenterY,
+            scaleX: sx,
+            scaleY: sy,
+            rotationDeg: _rotationDeg,
+          ),
+        )
+        .toList(growable: false);
+
+    _activeBounds = computeObjectsBounds(_transformedActiveObjects);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stitch Generation
+  // ---------------------------------------------------------------------------
+
+  void _scheduleRegenerate({bool immediate = false}) {
+    _rebuildTransformedObjects();
+    _debounceTimer?.cancel();
+    if (immediate) {
+      _runGenerateStitchesNow();
+    } else {
+      _safeNotify();
+      _debounceTimer = Timer(_regenDebounce, () {
+        _runGenerateStitchesNow();
+      });
+    }
+  }
+
+  Future<void> regenerateStitches({bool immediate = false}) async {
+    _rebuildTransformedObjects();
+    _debounceTimer?.cancel();
+    if (immediate) {
+      await _runGenerateStitchesNow();
+    } else {
+      _safeNotify();
+      _debounceTimer = Timer(_regenDebounce, () {
+        _runGenerateStitchesNow();
+      });
+    }
+  }
+
+  Future<void> _runGenerateStitchesNow() async {
+    final nonce = ++_genNonce;
+    final objects = _transformedActiveObjects;
+
+    if (objects.isEmpty || objects.every((o) => !o.visible)) {
+      _stitchPlan = null;
+      _objectStitchCounts = const {};
+      _simulatorTimeline = SimulatorTimeline.empty;
+      simulatorStitchNotifier.value = 0;
+      _simulatorPlaying = false;
+      _isBusy = false;
+      _safeNotify();
+      return;
+    }
+
+    _isBusy = true;
+    _lastError = null;
+    _safeNotify();
+
+    try {
+      final plan = await engine.generateStitches(
+        objects: objects,
+        machine: machineConfigFromPreset(_machinePreset),
+      );
+      if (_disposed || nonce != _genNonce) return;
+
+      final prevTotal = _simulatorTimeline.totalStitches;
+      final wasAtEnd = simulatorStitchNotifier.value >= prevTotal;
+      _stitchPlan = plan;
+      _objectStitchCounts = _computeObjectStitchCounts(plan, objects);
+      _simulatorTimeline = SimulatorTimeline.fromPlan(plan);
+      if (!_simulatorVisible || wasAtEnd) {
+        simulatorStitchNotifier.value = _simulatorTimeline.totalStitches;
+      } else {
+        simulatorStitchNotifier.value = simulatorStitchNotifier.value
+            .clamp(0, _simulatorTimeline.totalStitches);
+      }
+      if (_simulatorTimeline.totalStitches == 0) {
+        _simulatorPlaying = false;
+      }
+      _isBusy = false;
+      _safeNotify();
+    } catch (e) {
+      if (_disposed || nonce != _genNonce) return;
+      _lastError = e.toString();
+      _isBusy = false;
+      _safeNotify();
+    }
+  }
+
+  Map<String, int> _computeObjectStitchCounts(
+    StitchPlan plan,
+    List<StudioObject> objects,
+  ) {
+    final areaById = <String, double>{
+      for (final obj in objects) obj.id: math.max(0.01, objectTotalAreaMm2(obj)),
+    };
+    final counts = <String, int>{};
+
+    for (final block in plan.blocks) {
+      if (block.objectIds.isEmpty) continue;
+      if (block.objectIds.length == 1) {
+        final id = block.objectIds.first;
+        counts[id] = (counts[id] ?? 0) + block.stitchCount;
+        continue;
+      }
+
+      var totalArea = 0.0;
+      for (final id in block.objectIds) {
+        totalArea += areaById[id] ?? 1.0;
+      }
+      var remaining = block.stitchCount;
+      for (var i = 0; i < block.objectIds.length; i++) {
+        final id = block.objectIds[i];
+        if (i == block.objectIds.length - 1) {
+          counts[id] = (counts[id] ?? 0) + math.max(0, remaining);
+        } else {
+          final share =
+              (block.stitchCount * ((areaById[id] ?? 1.0) / totalArea)).round();
+          counts[id] = (counts[id] ?? 0) + share;
+          remaining -= share;
+        }
+      }
+    }
+    return counts;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dual-Mode Workspace, Tool & View Controls
+  // ---------------------------------------------------------------------------
+
+  /// Switches between Vector and Stitch workspace modes without modifying or
+  /// discarding any objects or stitch data.
+  void setWorkspaceMode(StudioWorkspaceMode mode) {
+    if (_workspaceMode == mode) return;
+    _workspaceMode = mode;
+    _draftPoints = const [];
+    _isDraggingNode = false;
+    if (mode == StudioWorkspaceMode.vector && isDrawingTool) {
+      _activeTool = StudioTool.select;
+    } else if (mode == StudioWorkspaceMode.stitch &&
+        (_activeTool == StudioTool.boxSelect ||
+            _activeTool == StudioTool.eraser ||
+            isVectorShapeTool)) {
+      _activeTool = StudioTool.select;
+    }
+    _safeNotify();
+  }
+
+  void setActiveTool(StudioTool tool) {
+    if (_activeTool == tool) return;
+    _activeTool = tool;
+    _draftPoints = const [];
+    _isDraggingNode = false;
+    if (tool != StudioTool.nodeEdit) {
+      _selectedNodeHandle = null;
+    }
+    _safeNotify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Manual Drawing Tools (`R` Running, `S` Satin, `F` Tatami)
+  // ---------------------------------------------------------------------------
+
+  void setCustomDrawColor(BrotherThreadColor? color) {
+    _customDrawColor = color;
+    _safeNotify();
+  }
+
+  void addDraftPoint(Point2D designMm) {
+    if (!isDrawingTool) return;
+    if (_draftPoints.isNotEmpty) {
+      final last = _draftPoints.last;
+      final dx = designMm.x - last.x;
+      final dy = designMm.y - last.y;
+      if (math.sqrt(dx * dx + dy * dy) < 0.15) return;
+    }
+    _draftPoints = [..._draftPoints, designMm];
+    _safeNotify();
+  }
+
+  void removeLastDraftPoint() {
+    if (_draftPoints.isEmpty) return;
+    _draftPoints = _draftPoints.sublist(0, _draftPoints.length - 1);
+    _safeNotify();
+  }
+
+  void cancelDraft() {
+    if (_draftPoints.isEmpty) return;
+    _draftPoints = const [];
+    _safeNotify();
+  }
+
+  bool commitDraft({bool forceClosed = false}) {
+    if (!canFinishDraft) return false;
+
+    final hasExisting = _items.isNotEmpty;
+    final sx = hasExisting && _baseWidthMm > 1e-4
+        ? _targetWidthMm / _baseWidthMm
+        : 1.0;
+    final sy = hasExisting && _baseHeightMm > 1e-4
+        ? _targetHeightMm / _baseHeightMm
+        : 1.0;
+
+    final basePts = hasExisting
+        ? _draftPoints
+            .map(
+              (p) => inverseTransformPoint(
+                p,
+                centerX: _baseCenterX,
+                centerY: _baseCenterY,
+                scaleX: sx,
+                scaleY: sy,
+                rotationDeg: _rotationDeg,
+              ),
+            )
+            .toList(growable: false)
+        : List<Point2D>.from(_draftPoints);
+
+    final StitchType stitchType;
+    final Polygon2D polygon;
+    switch (_activeTool) {
+      case StudioTool.drawTatami:
+        final area = computeRingAreaMm2(basePts);
+        if (area < 0.05) return false;
+        stitchType = StitchType.tatamiFill;
+        polygon = Polygon2D(
+          outer: basePts,
+          holes: const [],
+          areaMm2: area,
+        );
+      case StudioTool.drawSatin:
+        stitchType = StitchType.satinColumn;
+        final close = forceClosed && basePts.length >= 3;
+        polygon = Polygon2D(
+          outer: basePts,
+          holes: const [],
+          areaMm2: close ? math.max(0.01, computeRingAreaMm2(basePts)) : -1.0,
+        );
+      case StudioTool.drawRunning:
+        stitchType = StitchType.runningStitch;
+        final close = forceClosed && basePts.length >= 3;
+        polygon = Polygon2D(
+          outer: basePts,
+          holes: const [],
+          areaMm2: close ? math.max(0.01, computeRingAreaMm2(basePts)) : -1.0,
+        );
+      default:
+        return false;
+    }
+
+    final color = activeDrawColor;
+    final params = copyStitchParams(
+      defaultStitchParams(),
+      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+    );
+    final newObj = StudioObject(
+      id: 'manual_${++_manualIdCounter}',
+      brotherIndex: color.index,
+      brotherName: color.name,
+      colorR: color.r,
+      colorG: color.g,
+      colorB: color.b,
+      visible: true,
+      isDarkOutline: color.index == 20 && stitchType != StitchType.tatamiFill,
+      stitchType: stitchType,
+      polygons: [polygon],
+      params: params,
+    );
+
+    _pushUndo();
+    if (!hasExisting) {
+      final b = objectBounds(newObj);
+      _baseWidthMm = math.max(1.0, b.maxX - b.minX);
+      _baseHeightMm = math.max(1.0, b.maxY - b.minY);
+      _baseCenterX = (b.minX + b.maxX) * 0.5;
+      _baseCenterY = (b.minY + b.maxY) * 0.5;
+      _targetWidthMm = _baseWidthMm;
+      _targetHeightMm = _baseHeightMm;
+      _rotationDeg = 0.0;
+      _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
+      _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
+      _items = [StudioItem(baseObject: newObj)];
+    } else {
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _items = [..._items, StudioItem(baseObject: newObj)];
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    }
+
+    _draftPoints = const [];
+    _selectedObjectIds = {newObj.id};
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Commits a closed vector shape primitive (Rectangle, Ellipse, Polygon/Star)
+  /// directly onto the active hoop in design-mm coordinates and regenerates
+  /// stitches seamlessly.
+  bool commitVectorShape(List<Point2D> designPts) {
+    if (designPts.length < 3) return false;
+
+    final hasExisting = _items.isNotEmpty;
+    final sx = hasExisting && _baseWidthMm > 1e-4
+        ? _targetWidthMm / _baseWidthMm
+        : 1.0;
+    final sy = hasExisting && _baseHeightMm > 1e-4
+        ? _targetHeightMm / _baseHeightMm
+        : 1.0;
+
+    final basePts = hasExisting
+        ? designPts
+            .map(
+              (p) => inverseTransformPoint(
+                p,
+                centerX: _baseCenterX,
+                centerY: _baseCenterY,
+                scaleX: sx,
+                scaleY: sy,
+                rotationDeg: _rotationDeg,
+              ),
+            )
+            .toList(growable: false)
+        : List<Point2D>.from(designPts);
+
+    final area = computeRingAreaMm2(basePts);
+    if (area < 0.05) return false;
+
+    final color = activeDrawColor;
+    final params = copyStitchParams(
+      defaultStitchParams(),
+      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+    );
+    final newObj = StudioObject(
+      id: 'manual_${++_manualIdCounter}',
+      brotherIndex: color.index,
+      brotherName: color.name,
+      colorR: color.r,
+      colorG: color.g,
+      colorB: color.b,
+      visible: true,
+      isDarkOutline: false,
+      stitchType: StitchType.tatamiFill,
+      polygons: [
+        Polygon2D(outer: basePts, holes: const [], areaMm2: area),
+      ],
+      params: params,
+    );
+
+    _pushUndo();
+    if (!hasExisting) {
+      final b = objectBounds(newObj);
+      _baseWidthMm = math.max(1.0, b.maxX - b.minX);
+      _baseHeightMm = math.max(1.0, b.maxY - b.minY);
+      _baseCenterX = (b.minX + b.maxX) * 0.5;
+      _baseCenterY = (b.minY + b.maxY) * 0.5;
+      _targetWidthMm = _baseWidthMm;
+      _targetHeightMm = _baseHeightMm;
+      _rotationDeg = 0.0;
+      _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
+      _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
+      _items = [StudioItem(baseObject: newObj)];
+    } else {
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _items = [..._items, StudioItem(baseObject: newObj)];
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    }
+
+    _selectedObjectIds = {newObj.id};
+    _selectedNodeHandle = null;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Combines 2+ unlocked selected closed-polygon items using the Rust
+  /// `cavalier_contours` boolean engine (`Union`, `Difference`, `Intersect`).
+  ///
+  /// Returns `false` without mutating state or Undo history if fewer than 2
+  /// eligible shapes are selected or the result is empty.
+  Future<bool> applyBooleanOp(BooleanOpKind op) async {
+    final targets = _items
+        .where(
+          (i) =>
+              !i.excluded &&
+              !i.locked &&
+              _selectedObjectIds.contains(i.id) &&
+              i.baseObject.polygons.any((p) => !isOpenPolygon(p)),
+        )
+        .toList(growable: false);
+    if (targets.length < 2) return false;
+
+    try {
+      var acc = targets.first.baseObject.polygons
+          .where((p) => !isOpenPolygon(p))
+          .toList(growable: false);
+      for (var i = 1; i < targets.length; i++) {
+        final clip = targets[i].baseObject.polygons
+            .where((p) => !isOpenPolygon(p))
+            .toList(growable: false);
+        acc = await engine.booleanPolygons(subject: acc, clip: clip, op: op);
+        if (_disposed || acc.isEmpty) {
+          return false;
+        }
+      }
+      if (acc.isEmpty) return false;
+
+      final first = targets.first;
+      final firstBase = first.baseObject;
+      final stitchType = firstBase.stitchType == StitchType.tatamiWithOutline
+          ? StitchType.tatamiWithOutline
+          : StitchType.tatamiFill;
+
+      final mergedObj = copyStudioObject(
+        firstBase,
+        id: 'manual_${++_manualIdCounter}',
+        isDarkOutline: false,
+        stitchType: stitchType,
+        polygons: acc,
+        satinRails: null,
+      );
+      final mergedItem = StudioItem(
+        baseObject: mergedObj,
+        groupId: first.groupId,
+      );
+
+      final targetIds = targets.map((t) => t.id).toSet();
+      final firstId = first.id;
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+      _pushUndo();
+      final nextItems = <StudioItem>[];
+      for (final item in _items) {
+        if (item.id == firstId) {
+          nextItems.add(mergedItem);
+        } else if (!targetIds.contains(item.id)) {
+          nextItems.add(item);
+        }
+      }
+      _items = nextItems;
+      _selectedObjectIds = {mergedObj.id};
+      _selectedNodeHandle = null;
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      _scheduleRegenerate(immediate: true);
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  /// Simplifies unlocked selected objects via Ramer–Douglas–Peucker in Rust.
+  Future<({int beforeNodes, int afterNodes})> simplifySelectedObjects(
+    double toleranceMm,
+  ) async {
+    final targets = _items
+        .where(
+          (i) =>
+              !i.excluded &&
+              !i.locked &&
+              _selectedObjectIds.contains(i.id),
+        )
+        .toList(growable: false);
+    if (targets.isEmpty) return (beforeNodes: 0, afterNodes: 0);
+
+    var beforeNodes = 0;
+    var afterNodes = 0;
+    final updates = <String, StudioObject>{};
+
+    try {
+      for (final item in targets) {
+        final base = item.baseObject;
+        beforeNodes += objectVertexCount(base);
+
+        final simplifiedPolys = base.polygons.isEmpty
+            ? base.polygons
+            : await engine.simplifyPolygons(
+                polygons: base.polygons,
+                toleranceMm: toleranceMm,
+              );
+        if (_disposed) return (beforeNodes: beforeNodes, afterNodes: beforeNodes);
+
+        var nextRails = base.satinRails;
+        if (nextRails != null) {
+          final railAPolys = await engine.simplifyPolygons(
+            polygons: [
+              Polygon2D(
+                outer: nextRails.railA,
+                holes: const [],
+                areaMm2: -1.0,
+              ),
+            ],
+            toleranceMm: toleranceMm,
+          );
+          final railBPolys = await engine.simplifyPolygons(
+            polygons: [
+              Polygon2D(
+                outer: nextRails.railB,
+                holes: const [],
+                areaMm2: -1.0,
+              ),
+            ],
+            toleranceMm: toleranceMm,
+          );
+          if (_disposed) return (beforeNodes: beforeNodes, afterNodes: beforeNodes);
+          nextRails = SatinRails(
+            railA: railAPolys.isNotEmpty
+                ? railAPolys.first.outer
+                : nextRails.railA,
+            railB: railBPolys.isNotEmpty
+                ? railBPolys.first.outer
+                : nextRails.railB,
+            rungs: nextRails.rungs,
+            reverseMode: nextRails.reverseMode,
+          );
+        }
+
+        final updated = copyStudioObject(
+          base,
+          polygons: simplifiedPolys,
+          satinRails: nextRails,
+        );
+        afterNodes += objectVertexCount(updated);
+        updates[item.id] = updated;
+      }
+
+      if (afterNodes == beforeNodes) {
+        return (beforeNodes: beforeNodes, afterNodes: afterNodes);
+      }
+
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+      _pushUndo();
+      _items = _items
+          .map(
+            (item) => updates.containsKey(item.id)
+                ? item.copyWith(baseObject: updates[item.id])
+                : item,
+          )
+          .toList();
+      _selectedNodeHandle = null;
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      _scheduleRegenerate(immediate: true);
+      return (beforeNodes: beforeNodes, afterNodes: afterNodes);
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return (beforeNodes: beforeNodes, afterNodes: beforeNodes);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Node Edit (`N`) Live Vertex Dragging
+  // ---------------------------------------------------------------------------
+
+  void beginNodeDrag() {
+    if (_isDraggingNode) return;
+    _isDraggingNode = true;
+    _pushUndo();
+  }
+
+  void moveNodeVertex(NodeHandleRef ref, Point2D newDesignMm) {
+    final idx = _items.indexWhere((i) => i.id == ref.objectId);
+    if (idx < 0 || _items[idx].excluded || _items[idx].locked) return;
+
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final basePt = inverseTransformPoint(
+      newDesignMm,
+      centerX: _baseCenterX,
+      centerY: _baseCenterY,
+      scaleX: sx,
+      scaleY: sy,
+      rotationDeg: _rotationDeg,
+    );
+
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    final item = _items[idx];
+    final base = item.baseObject;
+    StudioObject updated = base;
+
+    switch (ref.target) {
+      case NodeHandleTarget.outer:
+        if (ref.polygonIndex < 0 || ref.polygonIndex >= base.polygons.length) {
+          return;
+        }
+        final poly = base.polygons[ref.polygonIndex];
+        if (ref.pointIndex < 0 || ref.pointIndex >= poly.outer.length) return;
+        final nextOuter = List<Point2D>.from(poly.outer);
+        nextOuter[ref.pointIndex] = basePt;
+        final nextArea = poly.areaMm2 < 0
+            ? poly.areaMm2
+            : math.max(0.0, computeRingAreaMm2(nextOuter));
+        final nextPolys = List<Polygon2D>.from(base.polygons);
+        nextPolys[ref.polygonIndex] = Polygon2D(
+          outer: nextOuter,
+          holes: poly.holes,
+          areaMm2: nextArea,
+        );
+        updated = copyStudioObject(base, polygons: nextPolys);
+      case NodeHandleTarget.hole:
+        if (ref.polygonIndex < 0 || ref.polygonIndex >= base.polygons.length) {
+          return;
+        }
+        final poly = base.polygons[ref.polygonIndex];
+        if (ref.holeIndex < 0 || ref.holeIndex >= poly.holes.length) return;
+        final hole = poly.holes[ref.holeIndex];
+        if (ref.pointIndex < 0 || ref.pointIndex >= hole.points.length) return;
+        final nextPts = List<Point2D>.from(hole.points);
+        nextPts[ref.pointIndex] = basePt;
+        final nextHoles = List<Ring2D>.from(poly.holes);
+        nextHoles[ref.holeIndex] = Ring2D(points: nextPts);
+        final nextPolys = List<Polygon2D>.from(base.polygons);
+        nextPolys[ref.polygonIndex] = Polygon2D(
+          outer: poly.outer,
+          holes: nextHoles,
+          areaMm2: poly.areaMm2,
+        );
+        updated = copyStudioObject(base, polygons: nextPolys);
+      case NodeHandleTarget.railA:
+        final sr = base.satinRails;
+        if (sr == null || ref.pointIndex < 0 || ref.pointIndex >= sr.railA.length) {
+          return;
+        }
+        final nextRail = List<Point2D>.from(sr.railA);
+        nextRail[ref.pointIndex] = basePt;
+        updated = copyStudioObject(
+          base,
+          satinRails: SatinRails(
+            railA: nextRail,
+            railB: sr.railB,
+            rungs: sr.rungs,
+            reverseMode: sr.reverseMode,
+          ),
+        );
+      case NodeHandleTarget.railB:
+        final sr = base.satinRails;
+        if (sr == null || ref.pointIndex < 0 || ref.pointIndex >= sr.railB.length) {
+          return;
+        }
+        final nextRail = List<Point2D>.from(sr.railB);
+        nextRail[ref.pointIndex] = basePt;
+        updated = copyStudioObject(
+          base,
+          satinRails: SatinRails(
+            railA: sr.railA,
+            railB: nextRail,
+            rungs: sr.rungs,
+            reverseMode: sr.reverseMode,
+          ),
+        );
+    }
+
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = item.copyWith(baseObject: updated);
+    _items = nextItems;
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _scheduleRegenerate(immediate: false);
+  }
+
+  void selectNodeHandle(NodeHandleRef? ref) {
+    if (_selectedNodeHandle == ref) return;
+    _selectedNodeHandle = ref;
+    _safeNotify();
+  }
+
+  /// Returns `true` when [ref] points to an existing unlocked vertex whose
+  /// ring/rail will still meet its minimum vertex count after removal
+  /// (3 for closed rings, 2 for open paths and satin rails).
+  bool canDeleteNodeVertex(NodeHandleRef ref) {
+    final idx = _items.indexWhere((i) => i.id == ref.objectId);
+    if (idx < 0 || _items[idx].excluded || _items[idx].locked) return false;
+    final base = _items[idx].baseObject;
+
+    switch (ref.target) {
+      case NodeHandleTarget.outer:
+        if (ref.polygonIndex < 0 || ref.polygonIndex >= base.polygons.length) {
+          return false;
+        }
+        final poly = base.polygons[ref.polygonIndex];
+        if (ref.pointIndex < 0 || ref.pointIndex >= poly.outer.length) {
+          return false;
+        }
+        final minVerts = isOpenPolygon(poly) ? 2 : 3;
+        return poly.outer.length > minVerts;
+      case NodeHandleTarget.hole:
+        if (ref.polygonIndex < 0 || ref.polygonIndex >= base.polygons.length) {
+          return false;
+        }
+        final poly = base.polygons[ref.polygonIndex];
+        if (ref.holeIndex < 0 || ref.holeIndex >= poly.holes.length) {
+          return false;
+        }
+        final hole = poly.holes[ref.holeIndex];
+        if (ref.pointIndex < 0 || ref.pointIndex >= hole.points.length) {
+          return false;
+        }
+        return hole.points.length > 3;
+      case NodeHandleTarget.railA:
+        final sr = base.satinRails;
+        if (sr == null ||
+            ref.pointIndex < 0 ||
+            ref.pointIndex >= sr.railA.length) {
+          return false;
+        }
+        return sr.railA.length > 2;
+      case NodeHandleTarget.railB:
+        final sr = base.satinRails;
+        if (sr == null ||
+            ref.pointIndex < 0 ||
+            ref.pointIndex >= sr.railB.length) {
+          return false;
+        }
+        return sr.railB.length > 2;
+    }
+  }
+
+  /// Deletes a single vertex referenced by [ref], preserving Undo/Redo history
+  /// and hoop alignment, then regenerates stitches immediately.
+  bool deleteNodeVertex(NodeHandleRef ref) {
+    if (!canDeleteNodeVertex(ref)) return false;
+    final idx = _items.indexWhere((i) => i.id == ref.objectId);
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    _pushUndo();
+    final item = _items[idx];
+    final base = item.baseObject;
+    StudioObject updated = base;
+
+    switch (ref.target) {
+      case NodeHandleTarget.outer:
+        final poly = base.polygons[ref.polygonIndex];
+        final nextOuter = List<Point2D>.from(poly.outer)
+          ..removeAt(ref.pointIndex);
+        final holesArea = poly.holes.fold<double>(
+          0.0,
+          (sum, h) => sum + computeRingAreaMm2(h.points),
+        );
+        final nextArea = poly.areaMm2 < 0
+            ? poly.areaMm2
+            : math.max(0.0, computeRingAreaMm2(nextOuter) - holesArea);
+        final nextPolys = List<Polygon2D>.from(base.polygons);
+        nextPolys[ref.polygonIndex] = Polygon2D(
+          outer: nextOuter,
+          holes: poly.holes,
+          areaMm2: nextArea,
+        );
+        updated = copyStudioObject(base, polygons: nextPolys);
+      case NodeHandleTarget.hole:
+        final poly = base.polygons[ref.polygonIndex];
+        final hole = poly.holes[ref.holeIndex];
+        final nextPts = List<Point2D>.from(hole.points)
+          ..removeAt(ref.pointIndex);
+        final nextHoles = List<Ring2D>.from(poly.holes);
+        nextHoles[ref.holeIndex] = Ring2D(points: nextPts);
+        final holesArea = nextHoles.fold<double>(
+          0.0,
+          (sum, h) => sum + computeRingAreaMm2(h.points),
+        );
+        final nextArea = poly.areaMm2 < 0
+            ? poly.areaMm2
+            : math.max(0.0, computeRingAreaMm2(poly.outer) - holesArea);
+        final nextPolys = List<Polygon2D>.from(base.polygons);
+        nextPolys[ref.polygonIndex] = Polygon2D(
+          outer: poly.outer,
+          holes: nextHoles,
+          areaMm2: nextArea,
+        );
+        updated = copyStudioObject(base, polygons: nextPolys);
+      case NodeHandleTarget.railA:
+        final sr = base.satinRails!;
+        final nextRail = List<Point2D>.from(sr.railA)..removeAt(ref.pointIndex);
+        updated = copyStudioObject(
+          base,
+          satinRails: SatinRails(
+            railA: nextRail,
+            railB: sr.railB,
+            rungs: sr.rungs,
+            reverseMode: sr.reverseMode,
+          ),
+        );
+      case NodeHandleTarget.railB:
+        final sr = base.satinRails!;
+        final nextRail = List<Point2D>.from(sr.railB)..removeAt(ref.pointIndex);
+        updated = copyStudioObject(
+          base,
+          satinRails: SatinRails(
+            railA: sr.railA,
+            railB: nextRail,
+            rungs: sr.rungs,
+            reverseMode: sr.reverseMode,
+          ),
+        );
+    }
+
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = item.copyWith(baseObject: updated);
+    _items = nextItems;
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _selectedNodeHandle = null;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Inserts a new vertex on the targeted edge segment at its exact projected
+  /// design-mm coordinate, preserving Undo/Redo history and hoop alignment,
+  /// then selects the new vertex and regenerates stitches immediately.
+  NodeHandleRef? insertNodeVertex(SegmentInsertTarget target) {
+    final idx = _items.indexWhere((i) => i.id == target.objectId);
+    if (idx < 0 || _items[idx].excluded || _items[idx].locked) return null;
+
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final basePt = inverseTransformPoint(
+      target.projectedDesignMm,
+      centerX: _baseCenterX,
+      centerY: _baseCenterY,
+      scaleX: sx,
+      scaleY: sy,
+      rotationDeg: _rotationDeg,
+    );
+
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    final item = _items[idx];
+    final base = item.baseObject;
+    StudioObject updated = base;
+    int insertedIdx;
+
+    switch (target.target) {
+      case NodeHandleTarget.outer:
+        if (target.polygonIndex < 0 ||
+            target.polygonIndex >= base.polygons.length) {
+          return null;
+        }
+        final poly = base.polygons[target.polygonIndex];
+        if (poly.outer.length < 2) return null;
+        insertedIdx = target.insertIndex.clamp(0, poly.outer.length);
+        final nextOuter = List<Point2D>.from(poly.outer)
+          ..insert(insertedIdx, basePt);
+        final holesArea = poly.holes.fold<double>(
+          0.0,
+          (sum, h) => sum + computeRingAreaMm2(h.points),
+        );
+        final nextArea = poly.areaMm2 < 0
+            ? poly.areaMm2
+            : math.max(0.0, computeRingAreaMm2(nextOuter) - holesArea);
+        final nextPolys = List<Polygon2D>.from(base.polygons);
+        nextPolys[target.polygonIndex] = Polygon2D(
+          outer: nextOuter,
+          holes: poly.holes,
+          areaMm2: nextArea,
+        );
+        updated = copyStudioObject(base, polygons: nextPolys);
+      case NodeHandleTarget.hole:
+        if (target.polygonIndex < 0 ||
+            target.polygonIndex >= base.polygons.length) {
+          return null;
+        }
+        final poly = base.polygons[target.polygonIndex];
+        if (target.holeIndex < 0 || target.holeIndex >= poly.holes.length) {
+          return null;
+        }
+        final hole = poly.holes[target.holeIndex];
+        if (hole.points.length < 2) return null;
+        insertedIdx = target.insertIndex.clamp(0, hole.points.length);
+        final nextPts = List<Point2D>.from(hole.points)
+          ..insert(insertedIdx, basePt);
+        final nextHoles = List<Ring2D>.from(poly.holes);
+        nextHoles[target.holeIndex] = Ring2D(points: nextPts);
+        final holesArea = nextHoles.fold<double>(
+          0.0,
+          (sum, h) => sum + computeRingAreaMm2(h.points),
+        );
+        final nextArea = poly.areaMm2 < 0
+            ? poly.areaMm2
+            : math.max(0.0, computeRingAreaMm2(poly.outer) - holesArea);
+        final nextPolys = List<Polygon2D>.from(base.polygons);
+        nextPolys[target.polygonIndex] = Polygon2D(
+          outer: poly.outer,
+          holes: nextHoles,
+          areaMm2: nextArea,
+        );
+        updated = copyStudioObject(base, polygons: nextPolys);
+      case NodeHandleTarget.railA:
+        final sr = base.satinRails;
+        if (sr == null || sr.railA.length < 2) return null;
+        insertedIdx = target.insertIndex.clamp(0, sr.railA.length);
+        final nextRail = List<Point2D>.from(sr.railA)
+          ..insert(insertedIdx, basePt);
+        updated = copyStudioObject(
+          base,
+          satinRails: SatinRails(
+            railA: nextRail,
+            railB: sr.railB,
+            rungs: sr.rungs,
+            reverseMode: sr.reverseMode,
+          ),
+        );
+      case NodeHandleTarget.railB:
+        final sr = base.satinRails;
+        if (sr == null || sr.railB.length < 2) return null;
+        insertedIdx = target.insertIndex.clamp(0, sr.railB.length);
+        final nextRail = List<Point2D>.from(sr.railB)
+          ..insert(insertedIdx, basePt);
+        updated = copyStudioObject(
+          base,
+          satinRails: SatinRails(
+            railA: sr.railA,
+            railB: nextRail,
+            rungs: sr.rungs,
+            reverseMode: sr.reverseMode,
+          ),
+        );
+    }
+
+    _pushUndo();
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = item.copyWith(baseObject: updated);
+    _items = nextItems;
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+
+    final newRef = NodeHandleRef(
+      objectId: target.objectId,
+      target: target.target,
+      polygonIndex: target.polygonIndex,
+      holeIndex: target.holeIndex,
+      pointIndex: insertedIdx,
+    );
+    _selectedNodeHandle = newRef;
+    _scheduleRegenerate(immediate: true);
+    return newRef;
+  }
+
+  /// Deletes the currently selected node vertex in Node Edit mode (`N`).
+  bool deleteSelectedNodeVertex() {
+    final ref = _selectedNodeHandle;
+    if (ref == null) return false;
+    return deleteNodeVertex(ref);
+  }
+
+  void endNodeDrag() {
+    if (!_isDraggingNode) return;
+    _isDraggingNode = false;
+    _scheduleRegenerate(immediate: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Slow Redraw / Stitch-Out Simulator
+  // ---------------------------------------------------------------------------
+
+  void setSimulatorVisible(bool visible) {
+    if (_simulatorVisible == visible) return;
+    _simulatorVisible = visible;
+    if (!visible) {
+      _simulatorPlaying = false;
+    } else if (simulatorStitchNotifier.value >
+        _simulatorTimeline.totalStitches) {
+      simulatorStitchNotifier.value = _simulatorTimeline.totalStitches;
+    }
+    _safeNotify();
+  }
+
+  void toggleSimulator() => setSimulatorVisible(!_simulatorVisible);
+
+  void setSimulatorPlaying(bool playing) {
+    if (playing) {
+      if (_simulatorTimeline.totalStitches == 0) return;
+      if (simulatorStitchNotifier.value >= _simulatorTimeline.totalStitches) {
+        simulatorStitchNotifier.value = 0;
+      }
+      _simulatorVisible = true;
+    }
+    if (_simulatorPlaying == playing) return;
+    _simulatorPlaying = playing;
+    _safeNotify();
+  }
+
+  void toggleSimulatorPlayback() => setSimulatorPlaying(!_simulatorPlaying);
+
+  void setSimulatorSpeed(double speed) {
+    final clamped = speed.clamp(1.0, 50.0);
+    if ((clamped - _simulatorSpeed).abs() < 1e-4) return;
+    _simulatorSpeed = clamped;
+    _safeNotify();
+  }
+
+  void setSimulatorStitchIndex(int index, {bool pausePlayback = false}) {
+    final clamped = index.clamp(0, _simulatorTimeline.totalStitches);
+    simulatorStitchNotifier.value = clamped;
+    if (pausePlayback && _simulatorPlaying) {
+      _simulatorPlaying = false;
+      _safeNotify();
+    }
+  }
+
+  void advanceSimulatorByStitches(int delta) {
+    if (delta <= 0 || _simulatorTimeline.totalStitches == 0) return;
+    final next = simulatorStitchNotifier.value + delta;
+    if (next >= _simulatorTimeline.totalStitches) {
+      simulatorStitchNotifier.value = _simulatorTimeline.totalStitches;
+      if (_simulatorPlaying) {
+        _simulatorPlaying = false;
+        _safeNotify();
+      }
+    } else {
+      simulatorStitchNotifier.value = next;
+    }
+  }
+
+  void resetSimulator() {
+    simulatorStitchNotifier.value = 0;
+    if (_simulatorPlaying) {
+      _simulatorPlaying = false;
+    }
+    _safeNotify();
+  }
+
+  void setLightFabric(bool value) {
+    if (_lightFabric == value) return;
+    _lightFabric = value;
+    _safeNotify();
+  }
+
+  void toggleLightFabric() => setLightFabric(!_lightFabric);
+  void toggleTrueView() {
+    _trueView = !_trueView;
+    _safeNotify();
+  }
+
+  void toggleVectors() {
+    _showVectors = !_showVectors;
+    _safeNotify();
+  }
+
+  void toggleNeedleDrops() {
+    _showNeedleDrops = !_showNeedleDrops;
+    _safeNotify();
+  }
+
+  void toggleJumps() {
+    _showJumps = !_showJumps;
+    _safeNotify();
+  }
+
+  void toggleGrid() {
+    _showGrid = !_showGrid;
+    _safeNotify();
+  }
+
+  void toggleHoop() {
+    _showHoop = !_showHoop;
+    _safeNotify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Selection
+  // ---------------------------------------------------------------------------
+
+  void selectObject(String? id, {bool additive = false}) {
+    if (id == null) {
+      if (_selectedObjectIds.isEmpty && _selectedNodeHandle == null) return;
+      _selectedObjectIds = const {};
+      _selectedNodeHandle = null;
+      _safeNotify();
+      return;
+    }
+
+    if (additive) {
+      final next = Set<String>.from(_selectedObjectIds);
+      if (!next.remove(id)) next.add(id);
+      _selectedObjectIds = next;
+    } else {
+      _selectedObjectIds = {id};
+    }
+    if (_selectedNodeHandle != null &&
+        !_selectedObjectIds.contains(_selectedNodeHandle!.objectId)) {
+      _selectedNodeHandle = null;
+    }
+    _safeNotify();
+  }
+
+  void selectObjects(Set<String> ids, {bool additive = false}) {
+    final valid = ids
+        .where((id) => _items.any((i) => i.id == id && !i.excluded))
+        .toSet();
+    _selectedObjectIds =
+        additive ? {..._selectedObjectIds, ...valid} : valid;
+    if (_selectedNodeHandle != null &&
+        !_selectedObjectIds.contains(_selectedNodeHandle!.objectId)) {
+      _selectedNodeHandle = null;
+    }
+    _safeNotify();
+  }
+
+  void clearSelection() {
+    if (_selectedObjectIds.isEmpty && _selectedNodeHandle == null) return;
+    _selectedObjectIds = const {};
+    _selectedNodeHandle = null;
+    _safeNotify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Object Operations (Sequence Panel & Inspector)
+  // ---------------------------------------------------------------------------
+
+  void toggleObjectVisibility(String id) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].locked) return;
+    _pushUndo();
+    final item = _items[idx];
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = item.copyWith(
+      baseObject: copyStudioObject(item.baseObject, visible: !item.visible),
+    );
+    _items = nextItems;
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void toggleObjectLock(String id) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0) return;
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = nextItems[idx].copyWith(locked: !nextItems[idx].locked);
+    _items = nextItems;
+    _safeNotify();
+  }
+
+  void excludeObjects(Set<String> ids) {
+    if (ids.isEmpty) return;
+    var changed = false;
+    final nextItems = List<StudioItem>.from(_items);
+    for (var i = 0; i < nextItems.length; i++) {
+      final item = nextItems[i];
+      if (!item.excluded && !item.locked && ids.contains(item.id)) {
+        if (!changed) {
+          _pushUndo();
+          changed = true;
+        }
+        nextItems[i] = item.copyWith(excluded: true);
+      }
+    }
+    if (!changed) return;
+    _items = nextItems;
+    _selectedObjectIds =
+        _selectedObjectIds.where((id) => !ids.contains(id)).toSet();
+    if (_selectedNodeHandle != null &&
+        ids.contains(_selectedNodeHandle!.objectId)) {
+      _selectedNodeHandle = null;
+    }
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void excludeSelectedObjects() => excludeObjects(_selectedObjectIds);
+
+  void restoreAllExcluded() {
+    if (excludedCount == 0) return;
+    _pushUndo();
+    _items = _items.map((i) => i.copyWith(excluded: false)).toList();
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void reorderActiveObject(
+    int oldIndex,
+    int newIndex, {
+    bool indexAdjusted = false,
+  }) {
+    final active = activeItems;
+    if (oldIndex < 0 || oldIndex >= active.length) return;
+    var target = newIndex;
+    if (!indexAdjusted && oldIndex < target) target -= 1;
+    target = target.clamp(0, active.length - 1);
+    if (oldIndex == target) return;
+
+    _pushUndo();
+    final reordered = List<StudioItem>.from(active);
+    final moved = reordered.removeAt(oldIndex);
+    reordered.insert(target, moved);
+    final excluded = excludedItems;
+    _items = [...reordered, ...excluded];
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void moveObjectByDelta(String id, int delta) {
+    final active = activeItems;
+    final idx = active.indexWhere((i) => i.id == id);
+    if (idx < 0) return;
+    final target = (idx + delta).clamp(0, active.length - 1);
+    if (idx == target) return;
+
+    _pushUndo();
+    final reordered = List<StudioItem>.from(active);
+    final moved = reordered.removeAt(idx);
+    reordered.insert(target, moved);
+    _items = [...reordered, ...excludedItems];
+    _scheduleRegenerate(immediate: true);
+  }
+
+  Future<void> autorouteSequence() async {
+    final active = activeItems;
+    if (active.length <= 1) return;
+
+    try {
+      final orderIds = await engine.autorouteObjectOrder(
+        objects: active.map((i) => i.baseObject).toList(growable: false),
+      );
+      if (_disposed || orderIds.isEmpty) return;
+
+      final byId = {for (final i in active) i.id: i};
+      final reordered = <StudioItem>[];
+      for (final id in orderIds) {
+        final item = byId.remove(id);
+        if (item != null) reordered.add(item);
+      }
+      reordered.addAll(byId.values);
+
+      _pushUndo();
+      _items = [...reordered, ...excludedItems];
+      await regenerateStitches(immediate: true);
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+    }
+  }
+
+  void updateObjectParams(
+    String id,
+    StitchParams params, {
+    bool immediate = false,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].locked) return;
+    if (immediate) _pushUndo();
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = nextItems[idx].copyWith(
+      baseObject: copyStudioObject(nextItems[idx].baseObject, params: params),
+    );
+    _items = nextItems;
+    _scheduleRegenerate(immediate: immediate);
+  }
+
+  void updateObjectStitchType(String id, StitchType type) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].locked) return;
+    if (_items[idx].stitchType == type) return;
+    _pushUndo();
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = nextItems[idx].copyWith(
+      baseObject: copyStudioObject(nextItems[idx].baseObject, stitchType: type),
+    );
+    _items = nextItems;
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void updateObjectColor(String id, BrotherThreadColor color) {
+    final idx = _items.indexWhere((i) => i.id == id);
+    if (idx < 0 || _items[idx].locked) return;
+    _pushUndo();
+    final nextItems = List<StudioItem>.from(_items);
+    final base = nextItems[idx].baseObject;
+    nextItems[idx] = nextItems[idx].copyWith(
+      baseObject: copyStudioObject(
+        base,
+        brotherIndex: color.index,
+        brotherName: color.name,
+        colorR: color.r,
+        colorG: color.g,
+        colorB: color.b,
+      ),
+    );
+    _items = nextItems;
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void batchUpdateSelectedStitchType(StitchType type) {
+    if (_selectedObjectIds.isEmpty) return;
+    _pushUndo();
+    _items = _items.map((item) {
+      if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
+        return item.copyWith(
+          baseObject: copyStudioObject(item.baseObject, stitchType: type),
+        );
+      }
+      return item;
+    }).toList();
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void batchUpdateSelectedColor(BrotherThreadColor color) {
+    if (_selectedObjectIds.isEmpty) return;
+    _pushUndo();
+    _items = _items.map((item) {
+      if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
+        return item.copyWith(
+          baseObject: copyStudioObject(
+            item.baseObject,
+            brotherIndex: color.index,
+            brotherName: color.name,
+            colorR: color.r,
+            colorG: color.g,
+            colorB: color.b,
+          ),
+        );
+      }
+      return item;
+    }).toList();
+    _scheduleRegenerate(immediate: true);
+  }
+
+  /// Applies [angleDeg] (`0°–180°`) to every unlocked selected object.
+  void batchUpdateSelectedAngle(
+    double angleDeg, {
+    bool immediate = false,
+  }) {
+    if (_selectedObjectIds.isEmpty) return;
+    final clamped = angleDeg.clamp(0.0, 180.0);
+    final hasTarget = _items.any(
+      (i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id),
+    );
+    if (!hasTarget) return;
+    if (immediate) _pushUndo();
+    _items = _items.map((item) {
+      if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
+        return item.copyWith(
+          baseObject: copyStudioObject(
+            item.baseObject,
+            params: copyStitchParams(item.baseObject.params, angleDeg: clamped),
+          ),
+        );
+      }
+      return item;
+    }).toList();
+    _scheduleRegenerate(immediate: immediate);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Vector Mode Transform, Align & Group Operations
+  // ---------------------------------------------------------------------------
+
+  void flipSelectedObjects({required bool horizontal}) {
+    final unlocked = selectedItems.where((i) => !i.locked).toList();
+    if (unlocked.isEmpty) return;
+    final b = computeObjectsBounds(
+      unlocked.map((i) => i.baseObject).toList(growable: false),
+    );
+    final pivotX = (b.minX + b.maxX) * 0.5;
+    final pivotY = (b.minY + b.maxY) * 0.5;
+
+    _pushUndo();
+    final unlockedIds = unlocked.map((i) => i.id).toSet();
+    _items = _items.map((item) {
+      if (!unlockedIds.contains(item.id)) return item;
+      return item.copyWith(
+        baseObject: flipStudioObject(
+          item.baseObject,
+          pivotX: pivotX,
+          pivotY: pivotY,
+          horizontal: horizontal,
+        ),
+      );
+    }).toList();
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void alignSelectedObjects(VectorAlignment alignment) {
+    final selected = selectedItems;
+    final unlocked = selected.where((i) => !i.locked).toList();
+    if (unlocked.isEmpty) return;
+
+    final refPool = selected.length >= 2 ? selected : activeItems;
+    final refBounds = computeObjectsBounds(
+      refPool.map((i) => i.baseObject).toList(growable: false),
+    );
+    final refCx = (refBounds.minX + refBounds.maxX) * 0.5;
+    final refCy = (refBounds.minY + refBounds.maxY) * 0.5;
+
+    final deltas = <String, ({double dx, double dy})>{};
+    var anyMoved = false;
+    for (final item in unlocked) {
+      final b = objectBounds(item.baseObject);
+      final cx = (b.minX + b.maxX) * 0.5;
+      final cy = (b.minY + b.maxY) * 0.5;
+      var dx = 0.0;
+      var dy = 0.0;
+      switch (alignment) {
+        case VectorAlignment.left:
+          dx = refBounds.minX - b.minX;
+        case VectorAlignment.centerHorizontal:
+          dx = refCx - cx;
+        case VectorAlignment.right:
+          dx = refBounds.maxX - b.maxX;
+        case VectorAlignment.top:
+          dy = refBounds.minY - b.minY;
+        case VectorAlignment.centerVertical:
+          dy = refCy - cy;
+        case VectorAlignment.bottom:
+          dy = refBounds.maxY - b.maxY;
+      }
+      if (dx.abs() > 1e-4 || dy.abs() > 1e-4) {
+        anyMoved = true;
+      }
+      deltas[item.id] = (dx: dx, dy: dy);
+    }
+    if (!anyMoved) return;
+
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _pushUndo();
+    _items = _items.map((item) {
+      final d = deltas[item.id];
+      if (d == null) return item;
+      return item.copyWith(
+        baseObject: translateStudioObject(item.baseObject, d.dx, d.dy),
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void groupSelectedObjects() {
+    final selected = selectedItems;
+    if (selected.length < 2) return;
+    _pushUndo();
+    final gid = 'G${++_groupCounter}';
+    final selIds = selected.map((i) => i.id).toSet();
+    final active = activeItems;
+    final excluded = excludedItems;
+
+    final firstSelIdx = active.indexWhere((i) => selIds.contains(i.id));
+    final grouped = active
+        .where((i) => selIds.contains(i.id))
+        .map((i) => i.copyWith(groupId: gid))
+        .toList(growable: false);
+    final before = active
+        .take(firstSelIdx)
+        .where((i) => !selIds.contains(i.id))
+        .toList(growable: false);
+    final after = active
+        .skip(firstSelIdx)
+        .where((i) => !selIds.contains(i.id))
+        .toList(growable: false);
+
+    _items = [...before, ...grouped, ...after, ...excluded];
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void ungroupSelectedObjects() {
+    final gids = selectedItems
+        .map((i) => i.groupId)
+        .whereType<String>()
+        .toSet();
+    if (gids.isEmpty) return;
+    _pushUndo();
+    _items = _items
+        .map((item) =>
+            gids.contains(item.groupId) ? item.copyWith(groupId: null) : item)
+        .toList();
+    _safeNotify();
+  }
+
+  void selectGroup(String groupId) {
+    final ids = _items
+        .where((i) => !i.excluded && i.groupId == groupId)
+        .map((i) => i.id)
+        .toSet();
+    if (ids.isEmpty) return;
+    _selectedObjectIds = ids;
+    _safeNotify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Document Sizing, Rotation & Hoop Offset
+  // ---------------------------------------------------------------------------
+
+  void setLockAspectRatio(bool lock) {
+    if (_lockAspectRatio == lock) return;
+    _lockAspectRatio = lock;
+    _safeNotify();
+  }
+
+  void setPhysicalSize({
+    double? widthMm,
+    double? heightMm,
+    bool immediate = true,
+  }) {
+    final aspect = _baseWidthMm > 1e-4 ? _baseHeightMm / _baseWidthMm : 1.0;
+    var nextW = _targetWidthMm;
+    var nextH = _targetHeightMm;
+
+    if (widthMm != null) {
+      nextW = widthMm.clamp(5.0, 360.0);
+      if (_lockAspectRatio) {
+        nextH = (nextW * aspect).clamp(5.0, 360.0);
+      }
+    } else if (heightMm != null) {
+      nextH = heightMm.clamp(5.0, 360.0);
+      if (_lockAspectRatio && aspect > 1e-4) {
+        nextW = (nextH / aspect).clamp(5.0, 360.0);
+      }
+    }
+
+    if ((nextW - _targetWidthMm).abs() < 0.01 &&
+        (nextH - _targetHeightMm).abs() < 0.01) {
+      return;
+    }
+    if (immediate) _pushUndo();
+    _targetWidthMm = nextW;
+    _targetHeightMm = nextH;
+    _traceConfig = copyTraceConfig(_traceConfig, targetWidthMm: nextW);
+    _scheduleRegenerate(immediate: immediate);
+  }
+
+  void setRotationDeg(double deg, {bool immediate = false}) {
+    final normalized = deg % 360.0;
+    if ((normalized - _rotationDeg).abs() < 0.01) return;
+    if (immediate) _pushUndo();
+    _rotationDeg = normalized;
+    _scheduleRegenerate(immediate: immediate);
+  }
+
+  void beginDragOffset() {
+    if (_isDraggingOffset) return;
+    _isDraggingOffset = true;
+    _pushUndo();
+  }
+
+  void updateDragOffset(double dxMm, double dyMm) {
+    _offsetXMm = (_offsetXMm + dxMm).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + dyMm).clamp(-200.0, 200.0);
+    _safeNotify();
+  }
+
+  void endDragOffset() {
+    _isDraggingOffset = false;
+  }
+
+  void centerInHoop() {
+    if (_offsetXMm.abs() < 0.01 && _offsetYMm.abs() < 0.01) return;
+    _pushUndo();
+    _offsetXMm = 0.0;
+    _offsetYMm = 0.0;
+    _safeNotify();
+  }
+
+  void setDesignLabel(String label) {
+    final sanitized = sanitizeDesignLabel(label);
+    if (sanitized == _designLabel) return;
+    _designLabel = sanitized;
+    _safeNotify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Export, Project Save/Open (.ostitch) & Reset
+  // ---------------------------------------------------------------------------
+
+  Future<Uint8List> exportPesBytes() async {
+    final plan = _stitchPlan;
+    if (plan == null || plan.totalStitches == 0) {
+      throw StateError('No stitches generated to export.');
+    }
+    return engine.exportPes(
+      plan: plan,
+      label: _designLabel,
+      offsetXMm: _offsetXMm,
+      offsetYMm: _offsetYMm,
+    );
+  }
+
+  Future<Uint8List> exportDstBytes() async {
+    final plan = _stitchPlan;
+    if (plan == null || plan.totalStitches == 0) {
+      throw StateError('No stitches generated to export.');
+    }
+    return engine.exportDst(
+      plan: plan,
+      label: _designLabel,
+      offsetXMm: _offsetXMm,
+      offsetYMm: _offsetYMm,
+    );
+  }
+
+  Future<Uint8List> exportJefBytes() async {
+    final plan = _stitchPlan;
+    if (plan == null || plan.totalStitches == 0) {
+      throw StateError('No stitches generated to export.');
+    }
+    return engine.exportJef(
+      plan: plan,
+      label: _designLabel,
+      offsetXMm: _offsetXMm,
+      offsetYMm: _offsetYMm,
+    );
+  }
+
+  Future<String> exportSvgText() async {
+    final objs = visibleTransformedObjects;
+    if (objs.isEmpty) {
+      throw StateError('No visible vector objects to export as SVG.');
+    }
+    return engine.exportSvg(objects: objs, label: _designLabel);
+  }
+
+  Future<Uint8List> exportSvgBytes() async {
+    final svg = await exportSvgText();
+    return Uint8List.fromList(utf8.encode(svg));
+  }
+
+  Future<Uint8List> exportBytes(EmbroideryExportFormat format) {
+    return switch (format) {
+      EmbroideryExportFormat.pes => exportPesBytes(),
+      EmbroideryExportFormat.dst => exportDstBytes(),
+      EmbroideryExportFormat.jef => exportJefBytes(),
+      EmbroideryExportFormat.svg => exportSvgBytes(),
+    };
+  }
+
+  /// Builds a versioned `.ostitch` snapshot of the current studio project.
+  StudioProjectDocument toProjectDocument() {
+    return StudioProjectDocument(
+      version: ostitchSchemaVersion,
+      designLabel: _designLabel,
+      machinePresetId: _machinePreset.id,
+      customHoopWidthMm:
+          _machinePreset.isCustom ? _machinePreset.hoopWidthMm : null,
+      customHoopHeightMm:
+          _machinePreset.isCustom ? _machinePreset.hoopHeightMm : null,
+      baseWidthMm: _baseWidthMm,
+      baseHeightMm: _baseHeightMm,
+      baseCenterX: _baseCenterX,
+      baseCenterY: _baseCenterY,
+      targetWidthMm: _targetWidthMm,
+      targetHeightMm: _targetHeightMm,
+      lockAspectRatio: _lockAspectRatio,
+      offsetXMm: _offsetXMm,
+      offsetYMm: _offsetYMm,
+      rotationDeg: _rotationDeg,
+      items: List<StudioItem>.from(_items),
+    );
+  }
+
+  /// Serializes the current studio project to formatted `.ostitch` JSON.
+  String serializeProjectJson() => toProjectDocument().toJsonString();
+
+  /// Loads a `.ostitch` JSON document into the studio, resets the undo/redo
+  /// history cleanly, and immediately regenerates stitches via the engine.
+  Future<StudioProjectDocument> loadProjectJson(
+    String jsonText, {
+    String? fileName,
+  }) async {
+    final doc = StudioProjectDocument.fromJsonString(jsonText);
+
+    _debounceTimer?.cancel();
+    _genNonce++;
+    _lastError = null;
+    _sourceImageBytes = null;
+    _sourceSvgText = null;
+    _sourceFileName = fileName;
+    _isSvgSource = false;
+    _sourceWidthPx = 0;
+    _sourceHeightPx = 0;
+
+    _machinePreset = MachinePresets.resolve(
+      doc.machinePresetId,
+      customWidthMm: doc.customHoopWidthMm,
+      customHeightMm: doc.customHoopHeightMm,
+    );
+    _designLabel = doc.designLabel;
+    _items = List<StudioItem>.from(doc.items);
+    _baseWidthMm = doc.baseWidthMm;
+    _baseHeightMm = doc.baseHeightMm;
+    _baseCenterX = doc.baseCenterX;
+    _baseCenterY = doc.baseCenterY;
+    _targetWidthMm = doc.targetWidthMm;
+    _targetHeightMm = doc.targetHeightMm;
+    _lockAspectRatio = doc.lockAspectRatio;
+    _rotationDeg = doc.rotationDeg;
+    _offsetXMm = doc.offsetXMm;
+    _offsetYMm = doc.offsetYMm;
+    _traceConfig = copyTraceConfig(_traceConfig, targetWidthMm: _targetWidthMm);
+
+    // Advance manual and group ID counters past any loaded `manual_<N>` / `G<N>`.
+    var maxManualId = _manualIdCounter;
+    var maxGroupId = _groupCounter;
+    final manualPattern = RegExp(r'^manual_(\d+)$');
+    final groupPattern = RegExp(r'^G(\d+)$');
+    for (final item in _items) {
+      final m = manualPattern.firstMatch(item.id);
+      if (m != null) {
+        final parsed = int.tryParse(m.group(1)!) ?? 0;
+        if (parsed > maxManualId) maxManualId = parsed;
+      }
+      final g = item.groupId == null ? null : groupPattern.firstMatch(item.groupId!);
+      if (g != null) {
+        final parsed = int.tryParse(g.group(1)!) ?? 0;
+        if (parsed > maxGroupId) maxGroupId = parsed;
+      }
+    }
+    _manualIdCounter = maxManualId;
+    _groupCounter = maxGroupId;
+
+    _selectedObjectIds = const {};
+    _selectedNodeHandle = null;
+    _draftPoints = const [];
+    _groupCounter = 0;
+    _isDraggingNode = false;
+    _isDraggingOffset = false;
+    _simulatorTimeline = SimulatorTimeline.empty;
+    simulatorStitchNotifier.value = 0;
+    _simulatorPlaying = false;
+    _undoStack.clear();
+    _redoStack.clear();
+
+    _rebuildTransformedObjects();
+    await _runGenerateStitchesNow();
+    return doc;
+  }
+
+  /// Saves the current project as a `.ostitch` JSON file via `file_picker`.
+  Future<Uri?> saveProject({String? dialogTitle}) async {
+    final jsonText = serializeProjectJson();
+    final bytes = Uint8List.fromList(utf8.encode(jsonText));
+    final fileName = '${_designLabel.toLowerCase()}.ostitch';
+    return FilePicker.saveFile(
+      dialogTitle: dialogTitle ?? 'Save Project (.ostitch)',
+      fileName: fileName,
+      bytes: bytes,
+    );
+  }
+
+  /// Opens a `.ostitch` JSON project file via `file_picker` and regenerates
+  /// stitches immediately. Returns `null` if the user cancelled the picker.
+  Future<StudioProjectDocument?> openProject({String? dialogTitle}) async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['ostitch'],
+      dialogTitle: dialogTitle ?? 'Open Project (.ostitch)',
+    );
+    if (files.isEmpty) return null;
+    final file = files.first;
+    final bytes = await file.readAsBytes();
+    final jsonText = utf8.decode(bytes);
+    return loadProjectJson(jsonText, fileName: file.name);
+  }
+
+  void resetDocument() {
+    _debounceTimer?.cancel();
+    _genNonce++;
+    _sourceImageBytes = null;
+    _sourceSvgText = null;
+    _sourceFileName = null;
+    _isSvgSource = false;
+    _sourceWidthPx = 0;
+    _sourceHeightPx = 0;
+    _items = const [];
+    _transformedActiveObjects = const [];
+    _activeBounds = const Bounds2D(minX: 0, minY: 0, maxX: 0, maxY: 0);
+    _stitchPlan = null;
+    _objectStitchCounts = const {};
+    _designLabel = 'OPEN_STITCH';
+    _baseWidthMm = 0.0;
+    _baseHeightMm = 0.0;
+    _targetWidthMm = _machinePreset.safeDefaultTargetWidthMm;
+    _targetHeightMm = _targetWidthMm;
+    _rotationDeg = 0.0;
+    _offsetXMm = 0.0;
+    _offsetYMm = 0.0;
+    _selectedObjectIds = const {};
+    _selectedNodeHandle = null;
+    _draftPoints = const [];
+    _groupCounter = 0;
+    _isDraggingNode = false;
+    _simulatorTimeline = SimulatorTimeline.empty;
+    simulatorStitchNotifier.value = 0;
+    _simulatorPlaying = false;
+    _undoStack.clear();
+    _redoStack.clear();
+    _isBusy = false;
+    _lastError = null;
+    _safeNotify();
+  }
+}

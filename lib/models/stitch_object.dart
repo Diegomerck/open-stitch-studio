@@ -179,6 +179,7 @@ class StitchRegionOverride {
     this.satinDensityMm,
     this.rowDensityMm,
     this.visible,
+    this.excluded = false,
   });
 
   final StitchFillType? fillType;
@@ -187,6 +188,13 @@ class StitchRegionOverride {
   final double? satinDensityMm;
   final double? rowDensityMm;
   final bool? visible;
+  final bool excluded;
+
+  /// Whether this region is excluded/deleted from stitches, stats, and export.
+  bool get isExcluded => excluded || visible == false;
+
+  /// Whether this region is active and included in stitches, stats, and export.
+  bool get isIncluded => !isExcluded;
 
   /// Whether at least one field overrides the parent color layer default.
   bool get hasAnyOverride =>
@@ -195,7 +203,8 @@ class StitchRegionOverride {
       satinWidthMm != null ||
       satinDensityMm != null ||
       rowDensityMm != null ||
-      visible != null;
+      visible != null ||
+      excluded;
 
   StitchRegionOverride copyWith({
     StitchFillType? fillType,
@@ -204,6 +213,8 @@ class StitchRegionOverride {
     double? satinDensityMm,
     double? rowDensityMm,
     bool? visible,
+    bool clearVisible = false,
+    bool? excluded,
   }) {
     return StitchRegionOverride(
       fillType: fillType ?? this.fillType,
@@ -211,7 +222,8 @@ class StitchRegionOverride {
       satinWidthMm: satinWidthMm ?? this.satinWidthMm,
       satinDensityMm: satinDensityMm ?? this.satinDensityMm,
       rowDensityMm: rowDensityMm ?? this.rowDensityMm,
-      visible: visible ?? this.visible,
+      visible: clearVisible ? null : (visible ?? this.visible),
+      excluded: excluded ?? this.excluded,
     );
   }
 }
@@ -228,6 +240,9 @@ class StitchRegion {
   final String id;
   final Polygon2D polygon;
   final StitchRegionOverride override;
+
+  /// Whether this region is currently excluded/deleted from generation and export.
+  bool get isExcluded => override.isExcluded;
 
   StitchRegion copyWith({
     String? id,
@@ -343,6 +358,10 @@ class StitchObject {
     ];
   }
 
+  /// Number of individual regions excluded/deleted inside this color layer.
+  int get excludedRegionCount =>
+      effectiveRegions.where((r) => r.isExcluded).length;
+
   /// Returns a copy of this layer with only the region matching [regionId]
   /// updated to [override], leaving all sibling regions untouched.
   StitchObject withRegionOverride(
@@ -354,6 +373,52 @@ class StitchObject {
       regions: [
         for (final region in current)
           region.id == regionId ? region.copyWith(override: override) : region,
+      ],
+    );
+  }
+
+  /// Marks only the region matching [regionId] as excluded or restored while
+  /// preserving its other overrides (such as Satin width or stitch angle).
+  StitchObject withRegionExcluded(String regionId, bool excluded) =>
+      withRegionsExcluded({regionId}, excluded);
+
+  /// Marks every region whose ID is in [regionIds] as excluded or restored in
+  /// one pass while preserving other per-region overrides.
+  StitchObject withRegionsExcluded(Set<String> regionIds, bool excluded) {
+    if (regionIds.isEmpty) return this;
+    final current = effectiveRegions;
+    return copyWith(
+      regions: [
+        for (final region in current)
+          if (regionIds.contains(region.id))
+            region.copyWith(
+              override: region.override.copyWith(
+                excluded: excluded,
+                clearVisible: !excluded && region.override.visible == false,
+              ),
+            )
+          else
+            region,
+      ],
+    );
+  }
+
+  /// Restores every excluded (or hidden) region in this color layer while
+  /// preserving other per-region overrides.
+  StitchObject withAllRegionsRestored() {
+    final current = effectiveRegions;
+    return copyWith(
+      regions: [
+        for (final region in current)
+          if (region.isExcluded)
+            region.copyWith(
+              override: region.override.copyWith(
+                excluded: false,
+                clearVisible: region.override.visible == false,
+              ),
+            )
+          else
+            region,
       ],
     );
   }

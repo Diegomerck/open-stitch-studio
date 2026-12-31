@@ -1,0 +1,3220 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../src/rust/model/element.dart';
+import '../src/rust/model/geometry.dart';
+import '../src/rust/model/stitch_plan.dart';
+import '../studio/studio_controller.dart';
+import '../studio/studio_models.dart';
+import 'app_settings.dart';
+import 'sequence_panel.dart';
+
+/// View controller exposing viewport zoom, pan, and live cursor mm coordinates
+/// to the Top Bar, Left Tool Rail, and Bottom Status Bar.
+class StudioCanvasController extends ChangeNotifier {
+  double _zoom = 1.0;
+  Offset _panPx = Offset.zero;
+
+  /// Separate notifier so mouse hover only repaints the thin rulers and
+  /// status bar readout instead of the entire stitch canvas.
+  final ValueNotifier<Offset?> cursorMmNotifier = ValueNotifier<Offset?>(null);
+
+  double get zoom => _zoom;
+  Offset get panPx => _panPx;
+  Offset? get cursorMm => cursorMmNotifier.value;
+
+  void zoomBy(double factor, {Offset? anchorPx, Size? viewportSize}) {
+    final nextZoom = (_zoom * factor).clamp(0.25, 20.0);
+    if ((nextZoom - _zoom).abs() < 1e-4) return;
+    if (anchorPx != null && viewportSize != null && !viewportSize.isEmpty) {
+      final center = Offset(viewportSize.width * 0.5, viewportSize.height * 0.5);
+      final rel = anchorPx - center - _panPx;
+      final ratio = nextZoom / _zoom;
+      _panPx = anchorPx - center - rel * ratio;
+    }
+    _zoom = nextZoom;
+    notifyListeners();
+  }
+
+  void zoomIn() => zoomBy(1.25);
+  void zoomOut() => zoomBy(1.0 / 1.25);
+
+  void fitHoop() {
+    _zoom = 1.0;
+    _panPx = Offset.zero;
+    notifyListeners();
+  }
+
+  void panBy(Offset deltaPx) {
+    _panPx += deltaPx;
+    notifyListeners();
+  }
+
+  void setCursorMm(Offset? mm) {
+    if (cursorMmNotifier.value == mm) return;
+    cursorMmNotifier.value = mm;
+  }
+
+  @override
+  void dispose() {
+    cursorMmNotifier.dispose();
+    super.dispose();
+  }
+}
+
+/// Center Infinite Millimeter Hoop Canvas rendering rulers, grid, machine hoop,
+/// and cached `ui.Picture` TrueView / flat stitches directly from Rust's packed
+/// `StitchPlan` (`coordsMm` / `commands`).
+class StudioCanvas extends StatefulWidget {
+  const StudioCanvas({
+    super.key,
+    required this.controller,
+    required this.canvasController,
+    required this.onImportFile,
+    required this.onLoadSample,
+    this.onCanvasPointerDown,
+  });
+
+  final StudioController controller;
+  final StudioCanvasController canvasController;
+  final VoidCallback onImportFile;
+  final VoidCallback onLoadSample;
+  final VoidCallback? onCanvasPointerDown;
+
+  @override
+  State<StudioCanvas> createState() => _StudioCanvasState();
+}
+
+class _StudioCanvasState extends State<StudioCanvas> {
+  static const double _topRulerHeight = 22.0;
+  static const double _leftRulerWidth = 26.0;
+  static const double _eraserScreenRadiusPx = 14.0;
+
+  ui.Image? _cachedStitchImage;
+  Rect? _cachedImageBoundsMm;
+  StitchPlan? _cachedPlan;
+  bool? _cachedTrueView;
+  bool? _cachedShowJumps;
+  bool? _cachedShowDrops;
+  bool? _cachedLightFabric;
+
+  bool _isPanning = false;
+  bool _isRightButtonDown = false;
+  bool _rightDragged = false;
+  Offset? _rightDownLocal;
+  Offset? _rightDownGlobal;
+  bool _isDraggingDesign = false;
+  bool _dragMovedDesign = false;
+  bool _isDraggingNode = false;
+  bool _nodeDragStarted = false;
+  Offset? _nodeDownLocal;
+  NodeHandleRef? _activeNodeHandle;
+  NodeHandleRef? _hoveredNodeHandle;
+  SegmentInsertTarget? _hoveredSegmentTarget;
+  DateTime? _lastNodeTapTime;
+  Offset? _lastNodeTapScreen;
+  Offset? _lastPanPointer;
+  Offset? _boxStartLocal;
+  Offset? _boxCurrentLocal;
+  Offset? _eraserHoverLocal;
+  Offset? _lastEraserDesignMm;
+  Offset? _lastSelectDragDesignMm;
+  Offset? _drawHoverDesignMm;
+  DateTime? _lastDrawTapTime;
+  Offset? _lastDrawTapScreen;
+  Offset? _shapeStartDesignMm;
+  Offset? _shapeCurrentDesignMm;
+
+  @override
+  void dispose() {
+    _cachedStitchImage?.dispose();
+    _cachedStitchImage = null;
+    _cachedImageBoundsMm = null;
+    super.dispose();
+  }
+
+  void _ensureStitchImageCache() {
+    final c = widget.controller;
+    final plan = c.stitchPlan;
+    final needsRebuild = !identical(_cachedPlan, plan) ||
+        _cachedTrueView != c.trueView ||
+        _cachedShowJumps != c.showJumps ||
+        _cachedShowDrops != c.showNeedleDrops ||
+        _cachedLightFabric != c.lightFabric;
+
+    if (!needsRebuild) return;
+
+    _cachedStitchImage?.dispose();
+    _cachedStitchImage = null;
+    _cachedImageBoundsMm = null;
+    _cachedPlan = plan;
+    _cachedTrueView = c.trueView;
+    _cachedShowJumps = c.showJumps;
+    _cachedShowDrops = c.showNeedleDrops;
+    _cachedLightFabric = c.lightFabric;
+
+    if (plan == null || plan.blocks.isEmpty) return;
+
+    final b = plan.bounds;
+    if (b.maxX <= b.minX && b.maxY <= b.minY) return;
+
+    const padMm = 1.0;
+    final boundsMm = Rect.fromLTRB(
+      b.minX - padMm,
+      b.minY - padMm,
+      b.maxX + padMm,
+      b.maxY + padMm,
+    );
+    final wMm = math.max(1.0, boundsMm.width);
+    final hMm = math.max(1.0, boundsMm.height);
+    final maxDimMm = math.max(wMm, hMm);
+
+    // High-DPI design-space texture capped at 2048 px on the longest side.
+    final texScale = math.min(16.0, 2048.0 / maxDimMm);
+    final texW = (wMm * texScale).ceil().clamp(64, 2048);
+    final texH = (hMm * texScale).ceil().clamp(64, 2048);
+    final actualScale = math.min(texW / wMm, texH / hMm);
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.scale(actualScale, actualScale);
+    canvas.translate(-boundsMm.left, -boundsMm.top);
+    _recordStitchPlan(
+      canvas,
+      plan,
+      trueView: c.trueView,
+      showJumps: c.showJumps,
+      showNeedleDrops: c.showNeedleDrops,
+      lightFabric: c.lightFabric,
+    );
+    final picture = recorder.endRecording();
+    final baked = picture.toImageSync(texW, texH);
+    picture.dispose();
+
+    _cachedStitchImage = baked;
+    _cachedImageBoundsMm = boundsMm;
+  }
+
+  void _recordStitchPlan(
+    Canvas canvas,
+    StitchPlan plan, {
+    required bool trueView,
+    required bool showJumps,
+    required bool showNeedleDrops,
+    required bool lightFabric,
+  }) {
+    final jumpPaint = Paint()
+      ..color = lightFabric
+          ? const Color(0x8864748B)
+          : const Color(0x9994A3B8)
+      ..strokeWidth = 0.14
+      ..style = PaintingStyle.stroke;
+
+    final needlePaint = Paint()
+      ..color = (lightFabric ? Colors.black : Colors.white)
+          .withValues(alpha: 0.65)
+      ..strokeWidth = 0.24
+      ..strokeCap = StrokeCap.round;
+
+    for (final block in plan.blocks) {
+      final coords = block.coordsMm;
+      final cmds = block.commands;
+      final count = math.min(cmds.length, coords.length ~/ 2);
+      if (count == 0) continue;
+
+      final baseColor = Color.fromARGB(
+        255,
+        block.colorR,
+        block.colorG,
+        block.colorB,
+      );
+      final hsl = HSLColor.fromColor(baseColor);
+      final underlayPath = Path();
+      final bodyPath = Path();
+      final shadowPath = Path();
+      final sheenPath = Path();
+      final jumpPath = Path();
+      final needleCoords = showNeedleDrops ? <double>[] : null;
+
+      bool hasPrev = false;
+      double prevX = 0.0;
+      double prevY = 0.0;
+
+      for (var i = 0; i < count; i++) {
+        final x = coords[2 * i];
+        final y = coords[2 * i + 1];
+        final cmd = cmds[i];
+
+        if (cmd == 0 || cmd == 3) {
+          final isUnderlay = cmd == 3;
+          if (hasPrev) {
+            if (isUnderlay) {
+              underlayPath.moveTo(prevX, prevY);
+              underlayPath.lineTo(x, y);
+            } else {
+              bodyPath.moveTo(prevX, prevY);
+              bodyPath.lineTo(x, y);
+              if (trueView) {
+                shadowPath.moveTo(prevX + 0.03, prevY + 0.05);
+                shadowPath.lineTo(x + 0.03, y + 0.05);
+                final dx = x - prevX;
+                final dy = y - prevY;
+                sheenPath.moveTo(prevX + dx * 0.18, prevY + dy * 0.18);
+                sheenPath.lineTo(prevX + dx * 0.82, prevY + dy * 0.82);
+              }
+            }
+          }
+          if (needleCoords != null && !isUnderlay) {
+            needleCoords.add(x);
+            needleCoords.add(y);
+          }
+        } else if (showJumps && hasPrev) {
+          // Jump (1) or Trim (2)
+          _appendDashedMmSegment(jumpPath, prevX, prevY, x, y);
+        }
+
+        prevX = x;
+        prevY = y;
+        hasPrev = true;
+      }
+
+      // Pass 1: Underlay & buried interior travel stitches
+      // Hide underlay in clean TrueView mode so solid fills stay smooth without
+      // a plaid grid; keep visible in Stitch/Flat and Needle Drop modes.
+      if (!trueView || showNeedleDrops) {
+        final underlayColor = hsl
+            .withLightness((hsl.lightness - 0.18).clamp(0.0, 1.0))
+            .toColor()
+            .withValues(alpha: trueView ? 0.24 : 0.45);
+        canvas.drawPath(
+          underlayPath,
+          Paint()
+            ..color = underlayColor
+            ..strokeWidth = 0.16
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+      }
+
+      // Pass 2: Top layer stitches
+      if (trueView) {
+        final shadowColor = hsl
+            .withLightness((hsl.lightness - 0.24).clamp(0.0, 1.0))
+            .toColor()
+            .withValues(alpha: 0.36);
+        final sheenColor = hsl
+            .withLightness((hsl.lightness + 0.26).clamp(0.0, 1.0))
+            .toColor()
+            .withValues(alpha: 0.32);
+        canvas.drawPath(
+          shadowPath,
+          Paint()
+            ..color = shadowColor
+            ..strokeWidth = 0.42
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          bodyPath,
+          Paint()
+            ..color = baseColor
+            ..strokeWidth = 0.38
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          sheenPath,
+          Paint()
+            ..color = sheenColor
+            ..strokeWidth = 0.10
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+      } else {
+        canvas.drawPath(
+          bodyPath,
+          Paint()
+            ..color = baseColor
+            ..strokeWidth = 0.24
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+      }
+
+      if (showJumps) {
+        canvas.drawPath(jumpPath, jumpPaint);
+      }
+      if (needleCoords != null && needleCoords.isNotEmpty) {
+        canvas.drawRawPoints(
+          ui.PointMode.points,
+          Float32List.fromList(needleCoords),
+          needlePaint,
+        );
+      }
+    }
+  }
+
+  void _appendDashedMmSegment(
+    Path path,
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+  ) {
+    final dx = x1 - x0;
+    final dy = y1 - y0;
+    final total = math.sqrt(dx * dx + dy * dy);
+    if (total < 0.2) return;
+    const dash = 0.8;
+    const gap = 0.6;
+    final ux = dx / total;
+    final uy = dy / total;
+    var d = 0.0;
+    while (d < total) {
+      final end = math.min(total, d + dash);
+      path.moveTo(x0 + ux * d, y0 + uy * d);
+      path.lineTo(x0 + ux * end, y0 + uy * end);
+      d += dash + gap;
+    }
+  }
+
+  _StudioViewport _computeViewport(Size size) {
+    final c = widget.controller;
+    final preset = c.machinePreset;
+    final plan = c.stitchPlan;
+    final b = (plan != null &&
+            (plan.bounds.maxX > plan.bounds.minX ||
+                plan.bounds.maxY > plan.bounds.minY))
+        ? plan.bounds
+        : c.activeBounds;
+    final hasDesign = b.maxX > b.minX || b.maxY > b.minY;
+
+    return _StudioViewport.compute(
+      size: size,
+      hoopWidthMm: preset.hoopWidthMm,
+      hoopHeightMm: preset.hoopHeightMm,
+      zoom: widget.canvasController.zoom,
+      panPx: widget.canvasController.panPx,
+      designCenterX: hasDesign ? (b.minX + b.maxX) * 0.5 : 0.0,
+      designCenterY: hasDesign ? (b.minY + b.maxY) * 0.5 : 0.0,
+      offsetXMm: c.offsetXMm,
+      offsetYMm: c.offsetYMm,
+    );
+  }
+
+  bool get _isShiftPressed =>
+      HardwareKeyboard.instance.logicalKeysPressed
+          .contains(LogicalKeyboardKey.shiftLeft) ||
+      HardwareKeyboard.instance.logicalKeysPressed
+          .contains(LogicalKeyboardKey.shiftRight);
+
+  bool get _isCtrlPressed =>
+      HardwareKeyboard.instance.isControlPressed ||
+      HardwareKeyboard.instance.isMetaPressed ||
+      HardwareKeyboard.instance.logicalKeysPressed
+          .contains(LogicalKeyboardKey.controlLeft) ||
+      HardwareKeyboard.instance.logicalKeysPressed
+          .contains(LogicalKeyboardKey.controlRight) ||
+      HardwareKeyboard.instance.logicalKeysPressed
+          .contains(LogicalKeyboardKey.metaLeft) ||
+      HardwareKeyboard.instance.logicalKeysPressed
+          .contains(LogicalKeyboardKey.metaRight);
+
+  SegmentInsertTarget? _hitTestSelectedSegment(
+    Offset localPos,
+    _StudioViewport vp,
+  ) {
+    final c = widget.controller;
+    if (c.selectedObjectIds.isEmpty) return null;
+    final mm = vp.screenToDesignMm(localPos);
+    final safePxPerMm = math.max(1e-6, vp.pxPerMm);
+    return hitTestSelectedSegment(
+      c.visibleTransformedObjects,
+      c.selectedObjectIds,
+      mm.dx,
+      mm.dy,
+      toleranceMm: 8.0 / safePxPerMm,
+      endpointExclusionMm: 6.0 / safePxPerMm,
+      lockedIds: c.lockedObjectIds,
+    );
+  }
+
+  NodeHandleRef? _hitTestSelectedNode(Offset localPos, _StudioViewport vp) {
+    final selectedIds = widget.controller.selectedObjectIds;
+    if (selectedIds.isEmpty) return null;
+    const hitRadiusPx = 10.0;
+    final hitRadiusSq = hitRadiusPx * hitRadiusPx;
+    NodeHandleRef? bestRef;
+    var bestDistSq = hitRadiusSq;
+
+    void checkPoint(
+      Point2D pt,
+      String objId,
+      NodeHandleTarget target,
+      int polyIdx,
+      int holeIdx,
+      int ptIdx,
+    ) {
+      final s = vp.designMmToScreen(pt.x, pt.y);
+      final dx = s.dx - localPos.dx;
+      final dy = s.dy - localPos.dy;
+      final d2 = dx * dx + dy * dy;
+      if (d2 <= bestDistSq) {
+        bestDistSq = d2;
+        bestRef = NodeHandleRef(
+          objectId: objId,
+          target: target,
+          polygonIndex: polyIdx,
+          holeIndex: holeIdx,
+          pointIndex: ptIdx,
+        );
+      }
+    }
+
+    final selectedNode = widget.controller.selectedNodeHandle;
+    for (final obj in widget.controller.visibleTransformedObjects) {
+      if (!selectedIds.contains(obj.id)) continue;
+      final sr = obj.satinRails;
+      if (sr != null) {
+        final stepA = nodeDisplayStep(sr.railA.length);
+        for (var i = 0; i < sr.railA.length; i += stepA) {
+          checkPoint(sr.railA[i], obj.id, NodeHandleTarget.railA, 0, 0, i);
+        }
+        if (selectedNode != null &&
+            selectedNode.objectId == obj.id &&
+            selectedNode.target == NodeHandleTarget.railA &&
+            selectedNode.pointIndex >= 0 &&
+            selectedNode.pointIndex < sr.railA.length &&
+            selectedNode.pointIndex % stepA != 0) {
+          checkPoint(
+            sr.railA[selectedNode.pointIndex],
+            obj.id,
+            NodeHandleTarget.railA,
+            0,
+            0,
+            selectedNode.pointIndex,
+          );
+        }
+        final stepB = nodeDisplayStep(sr.railB.length);
+        for (var i = 0; i < sr.railB.length; i += stepB) {
+          checkPoint(sr.railB[i], obj.id, NodeHandleTarget.railB, 0, 0, i);
+        }
+        if (selectedNode != null &&
+            selectedNode.objectId == obj.id &&
+            selectedNode.target == NodeHandleTarget.railB &&
+            selectedNode.pointIndex >= 0 &&
+            selectedNode.pointIndex < sr.railB.length &&
+            selectedNode.pointIndex % stepB != 0) {
+          checkPoint(
+            sr.railB[selectedNode.pointIndex],
+            obj.id,
+            NodeHandleTarget.railB,
+            0,
+            0,
+            selectedNode.pointIndex,
+          );
+        }
+      }
+      for (var pi = 0; pi < obj.polygons.length; pi++) {
+        final poly = obj.polygons[pi];
+        final stepO = nodeDisplayStep(poly.outer.length);
+        for (var i = 0; i < poly.outer.length; i += stepO) {
+          checkPoint(poly.outer[i], obj.id, NodeHandleTarget.outer, pi, 0, i);
+        }
+        if (selectedNode != null &&
+            selectedNode.objectId == obj.id &&
+            selectedNode.target == NodeHandleTarget.outer &&
+            selectedNode.polygonIndex == pi &&
+            selectedNode.pointIndex >= 0 &&
+            selectedNode.pointIndex < poly.outer.length &&
+            selectedNode.pointIndex % stepO != 0) {
+          checkPoint(
+            poly.outer[selectedNode.pointIndex],
+            obj.id,
+            NodeHandleTarget.outer,
+            pi,
+            0,
+            selectedNode.pointIndex,
+          );
+        }
+        for (var hi = 0; hi < poly.holes.length; hi++) {
+          final hole = poly.holes[hi];
+          final stepH = nodeDisplayStep(hole.points.length);
+          for (var i = 0; i < hole.points.length; i += stepH) {
+            checkPoint(
+              hole.points[i],
+              obj.id,
+              NodeHandleTarget.hole,
+              pi,
+              hi,
+              i,
+            );
+          }
+          if (selectedNode != null &&
+              selectedNode.objectId == obj.id &&
+              selectedNode.target == NodeHandleTarget.hole &&
+              selectedNode.polygonIndex == pi &&
+              selectedNode.holeIndex == hi &&
+              selectedNode.pointIndex >= 0 &&
+              selectedNode.pointIndex < hole.points.length &&
+              selectedNode.pointIndex % stepH != 0) {
+            checkPoint(
+              hole.points[selectedNode.pointIndex],
+              obj.id,
+              NodeHandleTarget.hole,
+              pi,
+              hi,
+              selectedNode.pointIndex,
+            );
+          }
+        }
+      }
+    }
+    return bestRef;
+  }
+
+  void _handlePointerDown(PointerDownEvent event, Size size) {
+    widget.onCanvasPointerDown?.call();
+    final vp = _computeViewport(size);
+    final c = widget.controller;
+    final tool = c.activeTool;
+
+    // Right-click pans from any active tool (or opens node context menu on tap
+    // without drag in Node Edit mode).
+    if ((event.buttons & kSecondaryMouseButton) != 0) {
+      _isRightButtonDown = true;
+      _rightDragged = false;
+      _rightDownLocal = event.localPosition;
+      _rightDownGlobal = event.position;
+      _lastPanPointer = event.localPosition;
+      return;
+    }
+
+    if (event.buttons == kMiddleMouseButton || tool == StudioTool.pan) {
+      _isPanning = true;
+      _lastPanPointer = event.localPosition;
+      setState(() {});
+      return;
+    }
+
+    // Only react to primary button (or 0 for synthetic touch/test events).
+    if (event.buttons != 0 && (event.buttons & kPrimaryMouseButton) == 0) {
+      return;
+    }
+
+    if (c.isVectorShapeTool) {
+      final mm = vp.screenToDesignMm(event.localPosition);
+      setState(() {
+        _shapeStartDesignMm = mm;
+        _shapeCurrentDesignMm = mm;
+      });
+      return;
+    }
+
+    if (c.isDrawingTool) {
+      final now = DateTime.now();
+      final isDoubleClick = _lastDrawTapTime != null &&
+          _lastDrawTapScreen != null &&
+          now.difference(_lastDrawTapTime!).inMilliseconds <= 320 &&
+          (event.localPosition - _lastDrawTapScreen!).distance <= 8.0;
+
+      if (isDoubleClick && c.canFinishDraft) {
+        _lastDrawTapTime = null;
+        _lastDrawTapScreen = null;
+        c.commitDraft();
+        return;
+      }
+
+      // Snap-close by clicking the first draft vertex.
+      final draft = c.draftPoints;
+      if (draft.length >= 3 &&
+          (tool == StudioTool.drawTatami || tool == StudioTool.drawRunning)) {
+        final firstScreen = vp.designMmToScreen(draft.first.x, draft.first.y);
+        if ((event.localPosition - firstScreen).distance <= 10.0) {
+          _lastDrawTapTime = null;
+          _lastDrawTapScreen = null;
+          c.commitDraft(forceClosed: true);
+          return;
+        }
+      }
+
+      final mm = vp.screenToDesignMm(event.localPosition);
+      _lastDrawTapTime = now;
+      _lastDrawTapScreen = event.localPosition;
+      c.addDraftPoint(Point2D(x: mm.dx, y: mm.dy));
+      return;
+    }
+
+    if (tool == StudioTool.nodeEdit) {
+      final nodeHit = _hitTestSelectedNode(event.localPosition, vp);
+      if (nodeHit != null) {
+        _lastNodeTapTime = null;
+        _lastNodeTapScreen = null;
+        _hoveredSegmentTarget = null;
+        _isDraggingNode = true;
+        _nodeDragStarted = false;
+        _nodeDownLocal = event.localPosition;
+        _activeNodeHandle = nodeHit;
+        c.selectNodeHandle(nodeHit);
+        setState(() {});
+        return;
+      }
+
+      final segHit = _hitTestSelectedSegment(event.localPosition, vp);
+      if (segHit != null) {
+        final now = DateTime.now();
+        final isDoubleClick = _lastNodeTapTime != null &&
+            _lastNodeTapScreen != null &&
+            now.difference(_lastNodeTapTime!).inMilliseconds <= 380 &&
+            (event.localPosition - _lastNodeTapScreen!).distance <= 10.0;
+        if (_isCtrlPressed || isDoubleClick) {
+          c.insertNodeVertex(segHit);
+          _lastNodeTapTime = null;
+          _lastNodeTapScreen = null;
+          _hoveredSegmentTarget = null;
+          setState(() {});
+          return;
+        }
+        _lastNodeTapTime = now;
+        _lastNodeTapScreen = event.localPosition;
+        c.selectNodeHandle(null);
+        return;
+      }
+
+      _lastNodeTapTime = null;
+      _lastNodeTapScreen = null;
+      c.selectNodeHandle(null);
+      final mm = vp.screenToDesignMm(event.localPosition);
+      final hitId = hitTestObjects(
+        c.visibleTransformedObjects,
+        mm.dx,
+        mm.dy,
+        toleranceMm: math.max(1.5, 8.0 / vp.pxPerMm),
+      );
+      c.selectObject(hitId, additive: _isShiftPressed);
+      return;
+    }
+
+    if (tool == StudioTool.boxSelect) {
+      setState(() {
+        _boxStartLocal = event.localPosition;
+        _boxCurrentLocal = event.localPosition;
+      });
+      return;
+    }
+
+    if (tool == StudioTool.eraser) {
+      _eraseAt(event.localPosition, vp, connectFromLast: false);
+      return;
+    }
+
+    if (tool == StudioTool.select) {
+      _isDraggingDesign = true;
+      _dragMovedDesign = false;
+      _lastPanPointer = event.localPosition;
+      _lastSelectDragDesignMm = vp.screenToDesignMm(event.localPosition);
+    }
+  }
+
+  void _handlePointerMove(PointerMoveEvent event, Size size) {
+    final vp = _computeViewport(size);
+    widget.canvasController.setCursorMm(vp.screenToHoopMm(event.localPosition));
+
+    if (_isRightButtonDown && _lastPanPointer != null) {
+      if (!_rightDragged && _rightDownLocal != null) {
+        if ((event.localPosition - _rightDownLocal!).distance < 4.0) {
+          return;
+        }
+        setState(() {
+          _rightDragged = true;
+          _isPanning = true;
+        });
+      }
+      widget.canvasController.panBy(event.localPosition - _lastPanPointer!);
+      _lastPanPointer = event.localPosition;
+      return;
+    }
+
+    if (_isPanning && _lastPanPointer != null) {
+      widget.canvasController.panBy(event.localPosition - _lastPanPointer!);
+      _lastPanPointer = event.localPosition;
+      return;
+    }
+
+    final c = widget.controller;
+    final tool = c.activeTool;
+
+    if (c.isVectorShapeTool && _shapeStartDesignMm != null) {
+      var curr = vp.screenToDesignMm(event.localPosition);
+      if (_isShiftPressed) {
+        final dx = curr.dx - _shapeStartDesignMm!.dx;
+        final dy = curr.dy - _shapeStartDesignMm!.dy;
+        final side = math.max(dx.abs(), dy.abs());
+        curr = Offset(
+          _shapeStartDesignMm!.dx + (dx >= 0 ? side : -side),
+          _shapeStartDesignMm!.dy + (dy >= 0 ? side : -side),
+        );
+      }
+      setState(() {
+        _shapeCurrentDesignMm = curr;
+      });
+      return;
+    }
+
+    if (c.isDrawingTool) {
+      setState(() {
+        _drawHoverDesignMm = vp.screenToDesignMm(event.localPosition);
+      });
+      return;
+    }
+
+    if (_isDraggingNode && _activeNodeHandle != null) {
+      if (!_nodeDragStarted && _nodeDownLocal != null) {
+        if ((event.localPosition - _nodeDownLocal!).distance < 2.0) {
+          return;
+        }
+        _nodeDragStarted = true;
+        c.beginNodeDrag();
+      }
+      final mm = vp.screenToDesignMm(event.localPosition);
+      c.moveNodeVertex(_activeNodeHandle!, Point2D(x: mm.dx, y: mm.dy));
+      return;
+    }
+
+    if (tool == StudioTool.boxSelect && _boxStartLocal != null) {
+      setState(() {
+        _boxCurrentLocal = event.localPosition;
+      });
+      return;
+    }
+
+    if (tool == StudioTool.eraser) {
+      setState(() => _eraserHoverLocal = event.localPosition);
+      _eraseAt(event.localPosition, vp, connectFromLast: true);
+      return;
+    }
+
+    if (_isDraggingDesign &&
+        _lastPanPointer != null &&
+        _lastSelectDragDesignMm != null) {
+      final deltaPx = event.localPosition - _lastPanPointer!;
+      if (!_dragMovedDesign && deltaPx.distance < 4.0) return;
+      if (!_dragMovedDesign) {
+        _dragMovedDesign = true;
+        c.beginDragOffset();
+      }
+      final prev = vp.screenToHoopMm(_lastPanPointer!);
+      final curr = vp.screenToHoopMm(event.localPosition);
+      c.updateDragOffset(curr.dx - prev.dx, curr.dy - prev.dy);
+      _lastPanPointer = event.localPosition;
+    }
+  }
+
+  Future<void> _showNodeContextMenu(
+    Offset globalPosition,
+    NodeHandleRef nodeRef,
+  ) async {
+    final c = widget.controller;
+    final s = AppSettingsScope.stringsOf(context);
+    final canDelete = c.canDeleteNodeVertex(nodeRef);
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+
+    final chosen = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        PopupMenuItem<String>(
+          value: 'delete',
+          enabled: canDelete,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.delete_outline_rounded, size: 16),
+              const SizedBox(width: 8),
+              Text(
+                canDelete
+                    ? s.deleteNodeMenuItem
+                    : s.deleteNodeMinVerticesTooltip,
+                style: const TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    if (chosen == 'delete' && mounted) {
+      c.deleteNodeVertex(nodeRef);
+    }
+  }
+
+  void _handlePointerUp(PointerUpEvent event, Size size) {
+    final vp = _computeViewport(size);
+    final c = widget.controller;
+    final tool = c.activeTool;
+
+    if (_isRightButtonDown) {
+      final wasDrag = _rightDragged;
+      final downLocal = _rightDownLocal;
+      final downGlobal = _rightDownGlobal;
+      _isRightButtonDown = false;
+      _rightDragged = false;
+      final wasPanning = _isPanning;
+      _isPanning = false;
+      _lastPanPointer = null;
+      _rightDownLocal = null;
+      _rightDownGlobal = null;
+      if (wasPanning) {
+        setState(() {});
+      }
+      if (!wasDrag &&
+          tool == StudioTool.nodeEdit &&
+          downLocal != null &&
+          downGlobal != null) {
+        final nodeHit = _hitTestSelectedNode(downLocal, vp);
+        if (nodeHit != null) {
+          c.selectNodeHandle(nodeHit);
+          _showNodeContextMenu(downGlobal, nodeHit);
+        }
+      }
+      return;
+    }
+
+    if (_isPanning) {
+      _isPanning = false;
+      _lastPanPointer = null;
+      setState(() {});
+      return;
+    }
+
+    if (_isDraggingNode) {
+      final didDrag = _nodeDragStarted;
+      _isDraggingNode = false;
+      _nodeDragStarted = false;
+      _nodeDownLocal = null;
+      _activeNodeHandle = null;
+      if (didDrag) {
+        c.endNodeDrag();
+      }
+      setState(() {});
+      return;
+    }
+
+    if (_shapeStartDesignMm != null && _shapeCurrentDesignMm != null) {
+      final start = _shapeStartDesignMm!;
+      final end = _shapeCurrentDesignMm!;
+      final w = (end.dx - start.dx).abs();
+      final h = (end.dy - start.dy).abs();
+      final pts = (w >= 0.5 && h >= 0.5)
+          ? buildVectorPrimitiveRing(
+              tool: tool,
+              x0: start.dx,
+              y0: start.dy,
+              x1: end.dx,
+              y1: end.dy,
+              polygonSides: c.polygonSides,
+              starMode: c.polygonStarMode,
+              starInnerRatio: c.starInnerRatio,
+            )
+          : const <Point2D>[];
+      setState(() {
+        _shapeStartDesignMm = null;
+        _shapeCurrentDesignMm = null;
+      });
+      if (pts.length >= 3) {
+        c.commitVectorShape(pts);
+      }
+      return;
+    }
+
+    if (tool == StudioTool.boxSelect && _boxStartLocal != null) {
+      final rect = Rect.fromPoints(
+        _boxStartLocal!,
+        _boxCurrentLocal ?? _boxStartLocal!,
+      );
+      setState(() {
+        _boxStartLocal = null;
+        _boxCurrentLocal = null;
+      });
+      if (rect.width >= 4 || rect.height >= 4) {
+        final a = vp.screenToDesignMm(rect.topLeft);
+        final b = vp.screenToDesignMm(rect.bottomRight);
+        final hits = findObjectsInBox(
+          c.visibleTransformedObjects,
+          a.dx,
+          a.dy,
+          b.dx,
+          b.dy,
+        );
+        c.selectObjects(hits, additive: _isShiftPressed);
+      }
+      return;
+    }
+
+    if (tool == StudioTool.eraser) {
+      _lastEraserDesignMm = null;
+      return;
+    }
+
+    if (_isDraggingDesign) {
+      final wasDrag = _dragMovedDesign;
+      _isDraggingDesign = false;
+      _dragMovedDesign = false;
+      _lastPanPointer = null;
+      _lastSelectDragDesignMm = null;
+      if (wasDrag) {
+        c.endDragOffset();
+      } else {
+        final mm = vp.screenToDesignMm(event.localPosition);
+        final hitId = hitTestObjects(
+          c.visibleTransformedObjects,
+          mm.dx,
+          mm.dy,
+          toleranceMm: math.max(1.5, 8.0 / vp.pxPerMm),
+        );
+        c.selectObject(hitId, additive: _isShiftPressed);
+      }
+      return;
+    }
+  }
+
+  void _handlePointerCancel(PointerCancelEvent event) {
+    final c = widget.controller;
+    if (_isDraggingNode && _nodeDragStarted) {
+      c.endNodeDrag();
+    }
+    if (_isDraggingDesign && _dragMovedDesign) {
+      c.endDragOffset();
+    }
+    final hadPan = _isPanning;
+    _isPanning = false;
+    _isRightButtonDown = false;
+    _rightDragged = false;
+    _rightDownLocal = null;
+    _rightDownGlobal = null;
+    _isDraggingNode = false;
+    _nodeDragStarted = false;
+    _nodeDownLocal = null;
+    _activeNodeHandle = null;
+    _isDraggingDesign = false;
+    _dragMovedDesign = false;
+    _lastPanPointer = null;
+    _lastSelectDragDesignMm = null;
+    _lastEraserDesignMm = null;
+    _shapeStartDesignMm = null;
+    _shapeCurrentDesignMm = null;
+    if (hadPan) {
+      setState(() {});
+    }
+  }
+
+  void _eraseAt(
+    Offset localPos,
+    _StudioViewport vp, {
+    required bool connectFromLast,
+  }) {
+    final visible = widget.controller.visibleTransformedObjects;
+    if (visible.isEmpty) return;
+
+    final currMm = vp.screenToDesignMm(localPos);
+    final radiusMm = _eraserScreenRadiusPx / math.max(1e-6, vp.pxPerMm);
+    final touched = <String>{
+      ...findObjectsTouchedByBrush(visible, currMm.dx, currMm.dy, radiusMm),
+    };
+
+    if (connectFromLast && _lastEraserDesignMm != null) {
+      final prev = _lastEraserDesignMm!;
+      final delta = currMm - prev;
+      final dist = delta.distance;
+      final step = math.max(0.25, radiusMm * 0.5);
+      if (dist > step) {
+        final steps = (dist / step).ceil();
+        for (var i = 1; i < steps; i++) {
+          final t = i / steps;
+          final p = prev + delta * t;
+          touched.addAll(
+            findObjectsTouchedByBrush(visible, p.dx, p.dy, radiusMm),
+          );
+        }
+      }
+    }
+
+    _lastEraserDesignMm = currMm;
+    if (touched.isNotEmpty) {
+      widget.controller.excludeObjects(touched);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppSettingsScope.stringsOf(context);
+    final cs = Theme.of(context).colorScheme;
+    final c = widget.controller;
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([c, widget.canvasController]),
+      builder: (context, _) {
+        _ensureStitchImageCache();
+        final bg = c.lightFabric
+            ? const Color(0xFFF2F2EE)
+            : const Color(0xFF0E1318);
+        final rulerBg = c.lightFabric
+            ? const Color(0xFFE7E7E1)
+            : const Color(0xFF141C24);
+        final rulerFg = c.lightFabric
+            ? const Color(0xFF475569)
+            : const Color(0xFF94A3B8);
+
+        return Container(
+          color: bg,
+          child: LayoutBuilder(
+            builder: (context, outerConstraints) {
+              final plotSize = Size(
+                math.max(10, outerConstraints.maxWidth - _leftRulerWidth),
+                math.max(10, outerConstraints.maxHeight - _topRulerHeight),
+              );
+              final vp = _computeViewport(plotSize);
+              final selectionBox =
+                  (_boxStartLocal != null && _boxCurrentLocal != null)
+                      ? Rect.fromPoints(_boxStartLocal!, _boxCurrentLocal!)
+                      : null;
+              final shapePreviewPoints = (c.isVectorShapeTool &&
+                      _shapeStartDesignMm != null &&
+                      _shapeCurrentDesignMm != null)
+                  ? buildVectorPrimitiveRing(
+                      tool: c.activeTool,
+                      x0: _shapeStartDesignMm!.dx,
+                      y0: _shapeStartDesignMm!.dy,
+                      x1: _shapeCurrentDesignMm!.dx,
+                      y1: _shapeCurrentDesignMm!.dy,
+                      polygonSides: c.polygonSides,
+                      starMode: c.polygonStarMode,
+                      starInnerRatio: c.starInnerRatio,
+                    )
+                  : null;
+              final shapePreviewBoundsMm = (c.isVectorShapeTool &&
+                      _shapeStartDesignMm != null &&
+                      _shapeCurrentDesignMm != null)
+                  ? Rect.fromPoints(
+                      _shapeStartDesignMm!,
+                      _shapeCurrentDesignMm!,
+                    )
+                  : null;
+              final shapePreviewLabel = shapePreviewBoundsMm == null
+                  ? null
+                  : '${shapePreviewBoundsMm.width.toStringAsFixed(1)} × ${shapePreviewBoundsMm.height.toStringAsFixed(1)} mm';
+
+              return Column(
+                children: [
+                  // Top Ruler Strip
+                  SizedBox(
+                    height: _topRulerHeight,
+                    child: Row(
+                      children: [
+                        Container(
+                          width: _leftRulerWidth,
+                          height: _topRulerHeight,
+                          decoration: BoxDecoration(
+                            color: rulerBg,
+                            border: Border(
+                              right: BorderSide(color: cs.outlineVariant),
+                              bottom: BorderSide(color: cs.outlineVariant),
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            'mm',
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                              color: rulerFg,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: ValueListenableBuilder<Offset?>(
+                            valueListenable:
+                                widget.canvasController.cursorMmNotifier,
+                            builder: (context, cursorMm, _) {
+                              return CustomPaint(
+                                size: Size(plotSize.width, _topRulerHeight),
+                                painter: _RulerPainter(
+                                  horizontal: true,
+                                  viewport: vp,
+                                  cursorMm: cursorMm,
+                                  bgColor: rulerBg,
+                                  fgColor: rulerFg,
+                                  borderColor: cs.outlineVariant,
+                                  accentColor: cs.primary,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Left Ruler + Infinite Hoop Plot Area
+                  Expanded(
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: _leftRulerWidth,
+                          child: ValueListenableBuilder<Offset?>(
+                            valueListenable:
+                                widget.canvasController.cursorMmNotifier,
+                            builder: (context, cursorMm, _) {
+                              return CustomPaint(
+                                size: Size(_leftRulerWidth, plotSize.height),
+                                painter: _RulerPainter(
+                                  horizontal: false,
+                                  viewport: vp,
+                                  cursorMm: cursorMm,
+                                  bgColor: rulerBg,
+                                  fgColor: rulerFg,
+                                  borderColor: cs.outlineVariant,
+                                  accentColor: cs.primary,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        Expanded(
+                          child: ClipRect(
+                            child: MouseRegion(
+                              cursor: _cursorForTool(c.activeTool),
+                              onHover: (e) {
+                                widget.canvasController.setCursorMm(
+                                  vp.screenToHoopMm(e.localPosition),
+                                );
+                                if (c.activeTool == StudioTool.eraser) {
+                                  setState(
+                                    () => _eraserHoverLocal = e.localPosition,
+                                  );
+                                } else if (c.isDrawingTool) {
+                                  setState(
+                                    () => _drawHoverDesignMm =
+                                        vp.screenToDesignMm(e.localPosition),
+                                  );
+                                } else if (c.activeTool ==
+                                        StudioTool.nodeEdit &&
+                                    !_isDraggingNode) {
+                                  final hovered = _hitTestSelectedNode(
+                                    e.localPosition,
+                                    vp,
+                                  );
+                                  final nextSeg = hovered == null
+                                      ? _hitTestSelectedSegment(
+                                          e.localPosition,
+                                          vp,
+                                        )
+                                      : null;
+                                  if (hovered != _hoveredNodeHandle ||
+                                      nextSeg != _hoveredSegmentTarget) {
+                                    setState(() {
+                                      _hoveredNodeHandle = hovered;
+                                      _hoveredSegmentTarget = nextSeg;
+                                    });
+                                  }
+                                }
+                              },
+                              onExit: (_) {
+                                widget.canvasController.setCursorMm(null);
+                                if (_eraserHoverLocal != null ||
+                                    _drawHoverDesignMm != null ||
+                                    _hoveredNodeHandle != null ||
+                                    _hoveredSegmentTarget != null) {
+                                  setState(() {
+                                    _eraserHoverLocal = null;
+                                    _drawHoverDesignMm = null;
+                                    _hoveredNodeHandle = null;
+                                    _hoveredSegmentTarget = null;
+                                  });
+                                }
+                              },
+                              child: Listener(
+                                onPointerSignal: (signal) {
+                                  if (signal is PointerScrollEvent) {
+                                    final factor =
+                                        signal.scrollDelta.dy < 0 ? 1.15 : 1 / 1.15;
+                                    widget.canvasController.zoomBy(
+                                      factor,
+                                      anchorPx: signal.localPosition,
+                                      viewportSize: plotSize,
+                                    );
+                                  }
+                                },
+                                onPointerDown: (e) =>
+                                    _handlePointerDown(e, plotSize),
+                                onPointerMove: (e) =>
+                                    _handlePointerMove(e, plotSize),
+                                onPointerUp: (e) =>
+                                    _handlePointerUp(e, plotSize),
+                                onPointerCancel: _handlePointerCancel,
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    RepaintBoundary(
+                                      child: CustomPaint(
+                                        painter: _StudioCanvasPainter(
+                                          viewport: vp,
+                                          cachedStitchImage: _cachedStitchImage,
+                                          cachedImageBoundsMm:
+                                              _cachedImageBoundsMm,
+                                          visibleObjects:
+                                              c.visibleTransformedObjects,
+                                          selectedIds: c.selectedObjectIds,
+                                          hoopLabel: s.hoopDimensionsLabel(
+                                            c.machinePreset.hoopWidthMm.toInt(),
+                                            c.machinePreset.hoopHeightMm.toInt(),
+                                          ),
+                                          hoopOverflow: c.exceedsHoop,
+                                          lightFabric: c.lightFabric,
+                                          showGrid: c.showGrid,
+                                          showHoop: c.showHoop,
+                                          showVectors: c.showVectors ||
+                                              c.workspaceMode ==
+                                                  StudioWorkspaceMode.vector,
+                                          showNodes:
+                                              c.activeTool == StudioTool.nodeEdit,
+                                          selectedNodeHandle:
+                                              c.selectedNodeHandle,
+                                          activeNodeHandle:
+                                              _activeNodeHandle ??
+                                              _hoveredNodeHandle,
+                                          hoveredSegmentTarget:
+                                              c.activeTool ==
+                                                      StudioTool.nodeEdit
+                                                  ? _hoveredSegmentTarget
+                                                  : null,
+                                          selectionBox: selectionBox,
+                                          eraserCenter:
+                                              c.activeTool == StudioTool.eraser
+                                                  ? _eraserHoverLocal
+                                                  : null,
+                                          eraserRadiusPx: _eraserScreenRadiusPx,
+                                          activeDrawTool: c.isDrawingTool
+                                              ? c.activeTool
+                                              : null,
+                                          draftPoints: c.draftPoints,
+                                          drawHoverDesignMm: _drawHoverDesignMm,
+                                          drawColor: Color(
+                                            c.activeDrawColor.argb,
+                                          ),
+                                          drawSatinWidthMm:
+                                              defaultStitchParams().satinWidthMm,
+                                          shapePreviewPoints:
+                                              shapePreviewPoints,
+                                          shapePreviewBoundsMm:
+                                              shapePreviewBoundsMm,
+                                          shapePreviewLabel: shapePreviewLabel,
+                                          simulatorVisible: c.simulatorVisible,
+                                          simulatorTimeline:
+                                              c.simulatorTimeline,
+                                          simulatorStitchNotifier:
+                                              c.simulatorStitchNotifier,
+                                          trueView: c.trueView,
+                                          showJumps: c.showJumps,
+                                          showNeedleDrops: c.showNeedleDrops,
+                                        ),
+                                      ),
+                                    ),
+
+                                    // Empty state card over the visible hoop
+                                    if (c.activeItems.isEmpty &&
+                                        !c.isBusy &&
+                                        !c.isDrawingTool &&
+                                        !c.isVectorShapeTool)
+                                      Center(
+                                        child: Card(
+                                          elevation: 2,
+                                          color: cs.surface.withValues(
+                                            alpha: 0.92,
+                                          ),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            side: BorderSide(
+                                              color: cs.outlineVariant,
+                                            ),
+                                          ),
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              maxWidth: 340,
+                                            ),
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(20),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons.crop_free_rounded,
+                                                    size: 36,
+                                                    color: cs.primary,
+                                                  ),
+                                                  const SizedBox(height: 10),
+                                                  Text(
+                                                    s.canvasEmptyTitle,
+                                                    textAlign: TextAlign.center,
+                                                    style: TextStyle(
+                                                      fontSize: 15,
+                                                      fontWeight: FontWeight.w700,
+                                                      color: cs.onSurface,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 6),
+                                                  Text(
+                                                    s.canvasEmptySubtitle,
+                                                    textAlign: TextAlign.center,
+                                                    style: TextStyle(
+                                                      fontSize: 12,
+                                                      color: cs.onSurfaceVariant,
+                                                    ),
+                                                  ),
+                                                  const SizedBox(height: 14),
+                                                  Wrap(
+                                                    spacing: 8,
+                                                    runSpacing: 8,
+                                                    alignment:
+                                                        WrapAlignment.center,
+                                                    children: [
+                                                      FilledButton.icon(
+                                                        onPressed:
+                                                            widget.onImportFile,
+                                                        icon: const Icon(
+                                                          Icons.file_open_outlined,
+                                                          size: 16,
+                                                        ),
+                                                        label: Text(
+                                                          s.importPngSvg,
+                                                        ),
+                                                      ),
+                                                      OutlinedButton.icon(
+                                                        onPressed:
+                                                            widget.onLoadSample,
+                                                        icon: const Icon(
+                                                          Icons.stars_outlined,
+                                                          size: 16,
+                                                        ),
+                                                        label: Text(
+                                                          s.trySampleEmblem,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Vector shape primitive HUD (U / O / P)
+                                    if (c.isVectorShapeTool)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: cs.surface.withValues(
+                                                alpha: 0.94,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: cs.primary,
+                                              ),
+                                            ),
+                                            child: Wrap(
+                                              spacing: 8,
+                                              runSpacing: 4,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Tooltip(
+                                                  message: s.applyColorTooltip,
+                                                  child: InkWell(
+                                                    onTap: () async {
+                                                      final chosen =
+                                                          await showBrotherColorPickerDialog(
+                                                        context,
+                                                        currentIndex: c
+                                                            .activeDrawColor
+                                                            .index,
+                                                      );
+                                                      if (chosen != null) {
+                                                        c.setCustomDrawColor(
+                                                          chosen,
+                                                        );
+                                                      }
+                                                    },
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                      10,
+                                                    ),
+                                                    child: Container(
+                                                      width: 16,
+                                                      height: 16,
+                                                      decoration: BoxDecoration(
+                                                        color: Color(
+                                                          c.activeDrawColor
+                                                              .argb,
+                                                        ),
+                                                        shape: BoxShape.circle,
+                                                        border: Border.all(
+                                                          color: cs.outline,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                                Text(
+                                                  switch (c.activeTool) {
+                                                    StudioTool.drawRect =>
+                                                      s.shapeHintRect,
+                                                    StudioTool.drawEllipse =>
+                                                      s.shapeHintEllipse,
+                                                    StudioTool.drawPolygon =>
+                                                      c.polygonStarMode
+                                                          ? s.shapeHintStar
+                                                          : s.shapeHintPolygon,
+                                                    _ => s.shapeHintRect,
+                                                  },
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: cs.onSurface,
+                                                  ),
+                                                ),
+                                                if (c.activeTool ==
+                                                    StudioTool.drawPolygon) ...[
+                                                  ChoiceChip(
+                                                    key: const ValueKey(
+                                                      'shape_mode_polygon',
+                                                    ),
+                                                    showCheckmark: false,
+                                                    label: Text(
+                                                      s.shapeModePolygon,
+                                                      style: const TextStyle(
+                                                        fontSize: 10.5,
+                                                      ),
+                                                    ),
+                                                    selected:
+                                                        !c.polygonStarMode,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    materialTapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 4,
+                                                    ),
+                                                    onSelected: (v) {
+                                                      if (v) {
+                                                        c.setPolygonStarMode(
+                                                          false,
+                                                        );
+                                                      }
+                                                    },
+                                                  ),
+                                                  ChoiceChip(
+                                                    key: const ValueKey(
+                                                      'shape_mode_star',
+                                                    ),
+                                                    showCheckmark: false,
+                                                    label: Text(
+                                                      s.shapeModeStar,
+                                                      style: const TextStyle(
+                                                        fontSize: 10.5,
+                                                      ),
+                                                    ),
+                                                    selected: c.polygonStarMode,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    materialTapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 4,
+                                                    ),
+                                                    onSelected: (v) {
+                                                      if (v) {
+                                                        c.setPolygonStarMode(
+                                                          true,
+                                                        );
+                                                      }
+                                                    },
+                                                  ),
+                                                  Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Text(
+                                                        '${s.shapeSidesLabel}:',
+                                                        style: TextStyle(
+                                                          fontSize: 10.5,
+                                                          color: cs
+                                                              .onSurfaceVariant,
+                                                        ),
+                                                      ),
+                                                      IconButton(
+                                                        icon: const Icon(
+                                                          Icons.remove_rounded,
+                                                          size: 14,
+                                                        ),
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                        padding:
+                                                            EdgeInsets.zero,
+                                                        constraints:
+                                                            const BoxConstraints(
+                                                          minWidth: 22,
+                                                          minHeight: 22,
+                                                        ),
+                                                        onPressed: c
+                                                                    .polygonSides >
+                                                                3
+                                                            ? () =>
+                                                                c.setPolygonSides(
+                                                                  c.polygonSides -
+                                                                      1,
+                                                                )
+                                                            : null,
+                                                      ),
+                                                      Text(
+                                                        '${c.polygonSides}',
+                                                        style: const TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                      ),
+                                                      IconButton(
+                                                        icon: const Icon(
+                                                          Icons.add_rounded,
+                                                          size: 14,
+                                                        ),
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                        padding:
+                                                            EdgeInsets.zero,
+                                                        constraints:
+                                                            const BoxConstraints(
+                                                          minWidth: 22,
+                                                          minHeight: 22,
+                                                        ),
+                                                        onPressed: c
+                                                                    .polygonSides <
+                                                                12
+                                                            ? () =>
+                                                                c.setPolygonSides(
+                                                                  c.polygonSides +
+                                                                      1,
+                                                                )
+                                                            : null,
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  if (c.polygonStarMode)
+                                                    Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Text(
+                                                          '${s.shapeInnerRatioLabel}:',
+                                                          style: TextStyle(
+                                                            fontSize: 10.5,
+                                                            color: cs
+                                                                .onSurfaceVariant,
+                                                          ),
+                                                        ),
+                                                        IconButton(
+                                                          icon: const Icon(
+                                                            Icons
+                                                                .remove_rounded,
+                                                            size: 14,
+                                                          ),
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                          padding:
+                                                              EdgeInsets.zero,
+                                                          constraints:
+                                                              const BoxConstraints(
+                                                            minWidth: 22,
+                                                            minHeight: 22,
+                                                          ),
+                                                          onPressed: c
+                                                                      .starInnerRatio >
+                                                                  0.25
+                                                              ? () =>
+                                                                  c.setStarInnerRatio(
+                                                                    c.starInnerRatio -
+                                                                        0.05,
+                                                                  )
+                                                              : null,
+                                                        ),
+                                                        Text(
+                                                          '${(c.starInnerRatio * 100).round()}%',
+                                                          style:
+                                                              const TextStyle(
+                                                            fontSize: 10.5,
+                                                            fontWeight:
+                                                                FontWeight.w700,
+                                                          ),
+                                                        ),
+                                                        IconButton(
+                                                          icon: const Icon(
+                                                            Icons.add_rounded,
+                                                            size: 14,
+                                                          ),
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                          padding:
+                                                              EdgeInsets.zero,
+                                                          constraints:
+                                                              const BoxConstraints(
+                                                            minWidth: 22,
+                                                            minHeight: 22,
+                                                          ),
+                                                          onPressed: c
+                                                                      .starInnerRatio <
+                                                                  0.80
+                                                              ? () =>
+                                                                  c.setStarInnerRatio(
+                                                                    c.starInnerRatio +
+                                                                        0.05,
+                                                                  )
+                                                              : null,
+                                                        ),
+                                                      ],
+                                                    ),
+                                                ],
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Manual drawing HUD badge (R / S / F)
+                                    if (c.isDrawingTool)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: cs.surface.withValues(
+                                                alpha: 0.94,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: cs.primary,
+                                              ),
+                                            ),
+                                            child: Wrap(
+                                              spacing: 8,
+                                              runSpacing: 4,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Container(
+                                                      width: 10,
+                                                      height: 10,
+                                                      decoration: BoxDecoration(
+                                                        color: Color(
+                                                          c.activeDrawColor
+                                                              .argb,
+                                                        ),
+                                                        shape: BoxShape.circle,
+                                                        border: Border.all(
+                                                          color: cs.outline,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 7),
+                                                    Flexible(
+                                                      child: Text(
+                                                        s.drawingHint(
+                                                          c.draftPoints.length,
+                                                          c.minPointsForActiveDrawTool,
+                                                        ),
+                                                        style: TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight:
+                                                              FontWeight.w500,
+                                                          color: cs.onSurface,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    FilledButton.tonal(
+                                                      onPressed: c.canFinishDraft
+                                                          ? () =>
+                                                              c.commitDraft()
+                                                          : null,
+                                                      style: FilledButton
+                                                          .styleFrom(
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                        minimumSize:
+                                                            const Size(0, 24),
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                          horizontal: 8,
+                                                        ),
+                                                      ),
+                                                      child: Text(
+                                                        s.finishDrawing,
+                                                        style: const TextStyle(
+                                                          fontSize: 10.5,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    const SizedBox(width: 4),
+                                                    TextButton(
+                                                      onPressed: c.isDrawingDraft
+                                                          ? c.cancelDraft
+                                                          : null,
+                                                      style:
+                                                          TextButton.styleFrom(
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                        minimumSize:
+                                                            const Size(0, 24),
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                          horizontal: 6,
+                                                        ),
+                                                      ),
+                                                      child: Text(
+                                                        s.cancelDrawing,
+                                                        style: const TextStyle(
+                                                          fontSize: 10.5,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Node-edit hint badge (+ delete node action)
+                                    if (c.activeTool == StudioTool.nodeEdit &&
+                                        c.activeItems.isNotEmpty)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: cs.surface.withValues(
+                                                alpha: 0.94,
+                                              ),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: cs.primary,
+                                              ),
+                                            ),
+                                            child: Wrap(
+                                              spacing: 8,
+                                              runSpacing: 4,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Text(
+                                                  s.nodeEditHint,
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w500,
+                                                    color: cs.onSurface,
+                                                  ),
+                                                ),
+                                                if (c.selectedNodeHandle !=
+                                                    null)
+                                                  Tooltip(
+                                                    message:
+                                                        c.canDeleteNodeVertex(
+                                                      c.selectedNodeHandle!,
+                                                    )
+                                                            ? s.deleteNodeMenuItem
+                                                            : s.deleteNodeMinVerticesTooltip,
+                                                    child: FilledButton
+                                                        .tonalIcon(
+                                                      onPressed:
+                                                          c.canDeleteNodeVertex(
+                                                        c.selectedNodeHandle!,
+                                                      )
+                                                              ? c.deleteSelectedNodeVertex
+                                                              : null,
+                                                      icon: const Icon(
+                                                        Icons
+                                                            .delete_outline_rounded,
+                                                        size: 14,
+                                                      ),
+                                                      label: Text(
+                                                        s.deleteNode,
+                                                        style: const TextStyle(
+                                                          fontSize: 10.5,
+                                                        ),
+                                                      ),
+                                                      style: FilledButton
+                                                          .styleFrom(
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                        minimumSize:
+                                                            const Size(0, 24),
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                          horizontal: 8,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Floating Restore Deleted chip
+                                    if (c.excludedCount > 0)
+                                      Positioned(
+                                        left: 12,
+                                        bottom: 12,
+                                        child: Tooltip(
+                                          message: s.restoreDeletedTooltip,
+                                          child: ActionChip(
+                                            avatar: Icon(
+                                              Icons.restore_rounded,
+                                              size: 16,
+                                              color: cs.onPrimaryContainer,
+                                            ),
+                                            label: Text(
+                                              '${s.restoreDeleted} (${c.excludedCount})',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: cs.onPrimaryContainer,
+                                              ),
+                                            ),
+                                            backgroundColor:
+                                                cs.primaryContainer,
+                                            side: BorderSide(color: cs.primary),
+                                            onPressed: c.restoreAllExcluded,
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Floating bottom-right zoom pill
+                                    Positioned(
+                                      right: 12,
+                                      bottom: 12,
+                                      child: Material(
+                                        elevation: 2,
+                                        color: cs.surface.withValues(alpha: 0.94),
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color: cs.outlineVariant,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              IconButton(
+                                                tooltip: s.zoomOut,
+                                                onPressed: widget
+                                                    .canvasController.zoomOut,
+                                                icon: const Icon(
+                                                  Icons.remove_rounded,
+                                                  size: 16,
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                              ),
+                                              InkWell(
+                                                onTap: widget
+                                                    .canvasController.fitHoop,
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                                child: Padding(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 4,
+                                                  ),
+                                                  child: Text(
+                                                    '${(widget.canvasController.zoom * 100).round()}%',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      color: cs.onSurface,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                              IconButton(
+                                                tooltip: s.zoomIn,
+                                                onPressed: widget
+                                                    .canvasController.zoomIn,
+                                                icon: const Icon(
+                                                  Icons.add_rounded,
+                                                  size: 16,
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+
+  MouseCursor _cursorForTool(StudioTool tool) {
+    if (_isPanning) return SystemMouseCursors.grabbing;
+    return switch (tool) {
+      StudioTool.pan => SystemMouseCursors.grab,
+      StudioTool.boxSelect => SystemMouseCursors.precise,
+      StudioTool.eraser => SystemMouseCursors.none,
+      StudioTool.nodeEdit =>
+        (_isDraggingNode || _hoveredNodeHandle != null)
+            ? SystemMouseCursors.move
+            : _hoveredSegmentTarget != null
+                ? SystemMouseCursors.click
+                : SystemMouseCursors.precise,
+      StudioTool.drawRunning ||
+      StudioTool.drawSatin ||
+      StudioTool.drawTatami ||
+      StudioTool.drawRect ||
+      StudioTool.drawEllipse ||
+      StudioTool.drawPolygon =>
+        SystemMouseCursors.precise,
+      _ => SystemMouseCursors.basic,
+    };
+  }
+}
+
+class _StudioViewport {
+  const _StudioViewport({
+    required this.pxPerMm,
+    required this.originScreen,
+    required this.hoopWidthMm,
+    required this.hoopHeightMm,
+    required this.designCenterX,
+    required this.designCenterY,
+    required this.offsetXMm,
+    required this.offsetYMm,
+  });
+
+  final double pxPerMm;
+  final Offset originScreen;
+  final double hoopWidthMm;
+  final double hoopHeightMm;
+  final double designCenterX;
+  final double designCenterY;
+  final double offsetXMm;
+  final double offsetYMm;
+
+  static _StudioViewport compute({
+    required Size size,
+    required double hoopWidthMm,
+    required double hoopHeightMm,
+    required double zoom,
+    required Offset panPx,
+    required double designCenterX,
+    required double designCenterY,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) {
+    final hw = math.max(10.0, hoopWidthMm);
+    final hh = math.max(10.0, hoopHeightMm);
+    const pad = 42.0;
+    final availW = math.max(10.0, size.width - pad * 2);
+    final availH = math.max(10.0, size.height - pad * 2);
+    final basePxPerMm = math.min(availW / hw, availH / hh);
+
+    return _StudioViewport(
+      pxPerMm: basePxPerMm * zoom,
+      originScreen: Offset(size.width * 0.5, size.height * 0.5) + panPx,
+      hoopWidthMm: hw,
+      hoopHeightMm: hh,
+      designCenterX: designCenterX,
+      designCenterY: designCenterY,
+      offsetXMm: offsetXMm,
+      offsetYMm: offsetYMm,
+    );
+  }
+
+  Offset hoopMmToScreen(double xMm, double yMm) => Offset(
+        originScreen.dx + xMm * pxPerMm,
+        originScreen.dy + yMm * pxPerMm,
+      );
+
+  Offset screenToHoopMm(Offset screenPos) => Offset(
+        (screenPos.dx - originScreen.dx) / pxPerMm,
+        (screenPos.dy - originScreen.dy) / pxPerMm,
+      );
+
+  Offset designMmToScreen(double xMm, double yMm) => Offset(
+        originScreen.dx + (xMm - designCenterX + offsetXMm) * pxPerMm,
+        originScreen.dy + (yMm - designCenterY + offsetYMm) * pxPerMm,
+      );
+
+  Offset screenToDesignMm(Offset screenPos) => Offset(
+        (screenPos.dx - originScreen.dx) / pxPerMm - offsetXMm + designCenterX,
+        (screenPos.dy - originScreen.dy) / pxPerMm - offsetYMm + designCenterY,
+      );
+}
+
+class _RulerPainter extends CustomPainter {
+  const _RulerPainter({
+    required this.horizontal,
+    required this.viewport,
+    required this.cursorMm,
+    required this.bgColor,
+    required this.fgColor,
+    required this.borderColor,
+    required this.accentColor,
+  });
+
+  final bool horizontal;
+  final _StudioViewport viewport;
+  final Offset? cursorMm;
+  final Color bgColor;
+  final Color fgColor;
+  final Color borderColor;
+  final Color accentColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = bgColor);
+    final borderPaint = Paint()
+      ..color = borderColor
+      ..strokeWidth = 1.0;
+    final tickPaint = Paint()
+      ..color = fgColor.withValues(alpha: 0.65)
+      ..strokeWidth = 1.0;
+
+    final pxPerMm = viewport.pxPerMm;
+    final majorStep = pxPerMm < 1.8
+        ? 50.0
+        : pxPerMm < 4.0
+            ? 20.0
+            : 10.0;
+    final minorStep = majorStep / 2.0;
+
+    final length = horizontal ? size.width : size.height;
+    final origin =
+        horizontal ? viewport.originScreen.dx : viewport.originScreen.dy;
+    final minMm = (-origin / pxPerMm / minorStep).floor() * minorStep;
+    final maxMm = ((length - origin) / pxPerMm / minorStep).ceil() * minorStep;
+
+    for (var mm = minMm; mm <= maxMm; mm += minorStep) {
+      final pos = origin + mm * pxPerMm;
+      if (pos < 0 || pos > length) continue;
+      final isMajor = ((mm / majorStep).roundToDouble() - (mm / majorStep)).abs() < 1e-4;
+      final tickLen = isMajor ? 8.0 : 4.0;
+
+      if (horizontal) {
+        canvas.drawLine(
+          Offset(pos, size.height - tickLen),
+          Offset(pos, size.height),
+          tickPaint,
+        );
+        if (isMajor) {
+          final tp = TextPainter(
+            text: TextSpan(
+              text: '${mm.round()}',
+              style: TextStyle(fontSize: 9, color: fgColor),
+            ),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          tp.paint(canvas, Offset(pos + 2, 2));
+        }
+      } else {
+        canvas.drawLine(
+          Offset(size.width - tickLen, pos),
+          Offset(size.width, pos),
+          tickPaint,
+        );
+        if (isMajor) {
+          final tp = TextPainter(
+            text: TextSpan(
+              text: '${mm.round()}',
+              style: TextStyle(fontSize: 8.5, color: fgColor),
+            ),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          canvas.save();
+          canvas.translate(2, pos + tp.width + 2);
+          canvas.rotate(-math.pi * 0.5);
+          tp.paint(canvas, Offset.zero);
+          canvas.restore();
+        }
+      }
+    }
+
+    // Live cursor marker tick
+    if (cursorMm != null) {
+      final markerPaint = Paint()
+        ..color = accentColor
+        ..strokeWidth = 1.6;
+      if (horizontal) {
+        final px = origin + cursorMm!.dx * pxPerMm;
+        if (px >= 0 && px <= size.width) {
+          canvas.drawLine(Offset(px, 0), Offset(px, size.height), markerPaint);
+        }
+      } else {
+        final py = origin + cursorMm!.dy * pxPerMm;
+        if (py >= 0 && py <= size.height) {
+          canvas.drawLine(Offset(0, py), Offset(size.width, py), markerPaint);
+        }
+      }
+    }
+
+    if (horizontal) {
+      canvas.drawLine(
+        Offset(0, size.height - 0.5),
+        Offset(size.width, size.height - 0.5),
+        borderPaint,
+      );
+    } else {
+      canvas.drawLine(
+        Offset(size.width - 0.5, 0),
+        Offset(size.width - 0.5, size.height),
+        borderPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RulerPainter oldDelegate) {
+    return oldDelegate.viewport.pxPerMm != viewport.pxPerMm ||
+        oldDelegate.viewport.originScreen != viewport.originScreen ||
+        oldDelegate.cursorMm != cursorMm ||
+        oldDelegate.bgColor != bgColor ||
+        oldDelegate.fgColor != fgColor;
+  }
+}
+
+class _StudioCanvasPainter extends CustomPainter {
+  _StudioCanvasPainter({
+    required this.viewport,
+    required this.cachedStitchImage,
+    required this.cachedImageBoundsMm,
+    required this.visibleObjects,
+    required this.selectedIds,
+    required this.hoopLabel,
+    required this.hoopOverflow,
+    required this.lightFabric,
+    required this.showGrid,
+    required this.showHoop,
+    required this.showVectors,
+    required this.showNodes,
+    required this.selectedNodeHandle,
+    required this.activeNodeHandle,
+    required this.hoveredSegmentTarget,
+    required this.selectionBox,
+    required this.eraserCenter,
+    required this.eraserRadiusPx,
+    required this.activeDrawTool,
+    required this.draftPoints,
+    required this.drawHoverDesignMm,
+    required this.drawColor,
+    required this.drawSatinWidthMm,
+    required this.shapePreviewPoints,
+    required this.shapePreviewBoundsMm,
+    required this.shapePreviewLabel,
+    required this.simulatorVisible,
+    required this.simulatorTimeline,
+    required this.simulatorStitchNotifier,
+    required this.trueView,
+    required this.showJumps,
+    required this.showNeedleDrops,
+  }) : super(repaint: simulatorVisible ? simulatorStitchNotifier : null);
+
+  final _StudioViewport viewport;
+  final ui.Image? cachedStitchImage;
+  final Rect? cachedImageBoundsMm;
+  final List<StudioObject> visibleObjects;
+  final Set<String> selectedIds;
+  final String hoopLabel;
+  final bool hoopOverflow;
+  final bool lightFabric;
+  final bool showGrid;
+  final bool showHoop;
+  final bool showVectors;
+  final bool showNodes;
+  final NodeHandleRef? selectedNodeHandle;
+  final NodeHandleRef? activeNodeHandle;
+  final SegmentInsertTarget? hoveredSegmentTarget;
+  final Rect? selectionBox;
+  final Offset? eraserCenter;
+  final double eraserRadiusPx;
+  final StudioTool? activeDrawTool;
+  final List<Point2D> draftPoints;
+  final Offset? drawHoverDesignMm;
+  final Color drawColor;
+  final double drawSatinWidthMm;
+  final List<Point2D>? shapePreviewPoints;
+  final Rect? shapePreviewBoundsMm;
+  final String? shapePreviewLabel;
+  final bool simulatorVisible;
+  final SimulatorTimeline simulatorTimeline;
+  final ValueListenable<int> simulatorStitchNotifier;
+  final bool trueView;
+  final bool showJumps;
+  final bool showNeedleDrops;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+
+    final pxPerMm = viewport.pxPerMm;
+
+    // 1. Millimeter grid (10 mm minor / 50 mm major)
+    if (showGrid && pxPerMm > 0.5) {
+      final minorPaint = Paint()
+        ..color =
+            lightFabric ? const Color(0xFFE0E0D8) : const Color(0xFF1F2A35)
+        ..strokeWidth = 0.8;
+      final majorPaint = Paint()
+        ..color =
+            lightFabric ? const Color(0xFFCBCBC0) : const Color(0xFF2D3C4A)
+        ..strokeWidth = 1.2;
+
+      final minX = (-viewport.originScreen.dx / pxPerMm / 10.0).floor() * 10.0;
+      final maxX =
+          ((size.width - viewport.originScreen.dx) / pxPerMm / 10.0).ceil() *
+              10.0;
+      final minY = (-viewport.originScreen.dy / pxPerMm / 10.0).floor() * 10.0;
+      final maxY =
+          ((size.height - viewport.originScreen.dy) / pxPerMm / 10.0).ceil() *
+              10.0;
+
+      for (var x = minX; x <= maxX; x += 10.0) {
+        final sx = viewport.hoopMmToScreen(x, 0).dx;
+        final isMajor = (x.round() % 50 == 0);
+        canvas.drawLine(
+          Offset(sx, 0),
+          Offset(sx, size.height),
+          isMajor ? majorPaint : minorPaint,
+        );
+      }
+      for (var y = minY; y <= maxY; y += 10.0) {
+        final sy = viewport.hoopMmToScreen(0, y).dy;
+        final isMajor = (y.round() % 50 == 0);
+        canvas.drawLine(
+          Offset(0, sy),
+          Offset(size.width, sy),
+          isMajor ? majorPaint : minorPaint,
+        );
+      }
+
+      // Crosshair at hoop center (0, 0)
+      final axisPaint = Paint()
+        ..color =
+            lightFabric ? const Color(0xFFB4B4A8) : const Color(0xFF3A4E61)
+        ..strokeWidth = 1.0;
+      canvas.drawLine(
+        Offset(viewport.originScreen.dx, viewport.originScreen.dy - 8),
+        Offset(viewport.originScreen.dx, viewport.originScreen.dy + 8),
+        axisPaint,
+      );
+      canvas.drawLine(
+        Offset(viewport.originScreen.dx - 8, viewport.originScreen.dy),
+        Offset(viewport.originScreen.dx + 8, viewport.originScreen.dy),
+        axisPaint,
+      );
+    }
+
+    // 2. Centered machine hoop outline
+    if (showHoop) {
+      final hoopRect = Rect.fromCenter(
+        center: viewport.originScreen,
+        width: viewport.hoopWidthMm * pxPerMm,
+        height: viewport.hoopHeightMm * pxPerMm,
+      );
+      final warningColor =
+          lightFabric ? const Color(0xFFDC2626) : const Color(0xFFF87171);
+      final hoopPaint = Paint()
+        ..color = hoopOverflow
+            ? warningColor
+            : lightFabric
+                ? const Color(0xFF8A97A4)
+                : const Color(0xFF476074)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = hoopOverflow ? 2.2 : 1.6;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          hoopRect,
+          Radius.circular(math.max(4.0, 4.0 * pxPerMm)),
+        ),
+        hoopPaint,
+      );
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: hoopLabel,
+          style: TextStyle(
+            color: hoopOverflow
+                ? warningColor
+                : lightFabric
+                    ? const Color(0xFF64748B)
+                    : const Color(0xFF7B94A8),
+            fontSize: 11,
+            fontWeight: hoopOverflow ? FontWeight.w700 : FontWeight.w500,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(hoopRect.left + 8, hoopRect.top - 18));
+    }
+
+    // 3. Stitches — either progressive Slow Redraw Simulator or cached texture
+    if (simulatorVisible && simulatorTimeline.totalStitches > 0) {
+      _paintSimulatedStitches(canvas, simulatorStitchNotifier.value);
+    } else {
+      final img = cachedStitchImage;
+      final imgBounds = cachedImageBoundsMm;
+      if (img != null && imgBounds != null) {
+        final src = Rect.fromLTWH(
+          0,
+          0,
+          img.width.toDouble(),
+          img.height.toDouble(),
+        );
+        final topLeft =
+            viewport.designMmToScreen(imgBounds.left, imgBounds.top);
+        final bottomRight =
+            viewport.designMmToScreen(imgBounds.right, imgBounds.bottom);
+        final dst = Rect.fromPoints(topLeft, bottomRight);
+        canvas.drawImageRect(
+          img,
+          src,
+          dst,
+          Paint()..filterQuality = FilterQuality.medium,
+        );
+      }
+    }
+
+    // 4. Optional vector outlines overlay
+    if (showVectors) {
+      for (final obj in visibleObjects) {
+        final p = Paint()
+          ..color = Color.fromARGB(160, obj.colorR, obj.colorG, obj.colorB)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2;
+        for (final poly in obj.polygons) {
+          _drawPolyline(canvas, poly.outer, p, closed: !isOpenPolygon(poly));
+          for (final hole in poly.holes) {
+            _drawPolyline(canvas, hole.points, p, closed: true);
+          }
+        }
+        final sr = obj.satinRails;
+        if (sr != null) {
+          _drawPolyline(canvas, sr.railA, p, closed: false);
+          _drawPolyline(canvas, sr.railB, p, closed: false);
+          for (final rung in sr.rungs) {
+            _drawPolyline(canvas, rung.points, p, closed: false);
+          }
+        }
+      }
+    }
+
+    // 5. Selection cyan halos + optional node-edit vertices
+    if (selectedIds.isNotEmpty) {
+      final haloPaint = Paint()
+        ..color = const Color(0x6606B6D4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 5.0
+        ..strokeJoin = StrokeJoin.round;
+      final linePaint = Paint()
+        ..color = const Color(0xFF06B6D4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeJoin = StrokeJoin.round;
+      final nodeFill = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.fill;
+      final nodeStroke = Paint()
+        ..color = const Color(0xFF0891B2)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4;
+      final activeFill = Paint()
+        ..color = const Color(0xFF14B8A6)
+        ..style = PaintingStyle.fill;
+      final activeStroke = Paint()
+        ..color = const Color(0xFF042F2E)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8;
+      final selectedFill = Paint()
+        ..color = const Color(0xFFF59E0B)
+        ..style = PaintingStyle.fill;
+      final selectedStroke = Paint()
+        ..color = const Color(0xFF0F172A)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8;
+      final selectedHalo = Paint()
+        ..color = const Color(0x55F59E0B)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.0;
+
+      void drawNodeSquare(Point2D pt, NodeHandleRef ref) {
+        final s = viewport.designMmToScreen(pt.x, pt.y);
+        final isSelected = selectedNodeHandle == ref;
+        final isActive = activeNodeHandle == ref;
+        if (isSelected) {
+          final rect = Rect.fromCenter(center: s, width: 10.0, height: 10.0);
+          canvas.drawRect(rect.inflate(2.5), selectedHalo);
+          canvas.drawRect(rect, selectedFill);
+          canvas.drawRect(rect, selectedStroke);
+        } else {
+          final sz = isActive ? 8.5 : 6.0;
+          final rect = Rect.fromCenter(center: s, width: sz, height: sz);
+          canvas.drawRect(rect, isActive ? activeFill : nodeFill);
+          canvas.drawRect(rect, isActive ? activeStroke : nodeStroke);
+        }
+      }
+
+      for (final obj in visibleObjects) {
+        if (!selectedIds.contains(obj.id)) continue;
+        for (var pi = 0; pi < obj.polygons.length; pi++) {
+          final poly = obj.polygons[pi];
+          final closed = !isOpenPolygon(poly);
+          _drawPolyline(canvas, poly.outer, haloPaint, closed: closed);
+          _drawPolyline(canvas, poly.outer, linePaint, closed: closed);
+          for (final hole in poly.holes) {
+            _drawPolyline(canvas, hole.points, haloPaint, closed: true);
+            _drawPolyline(canvas, hole.points, linePaint, closed: true);
+          }
+          if (showNodes) {
+            final stepO = nodeDisplayStep(poly.outer.length);
+            for (var i = 0; i < poly.outer.length; i += stepO) {
+              drawNodeSquare(
+                poly.outer[i],
+                NodeHandleRef(
+                  objectId: obj.id,
+                  target: NodeHandleTarget.outer,
+                  polygonIndex: pi,
+                  pointIndex: i,
+                ),
+              );
+            }
+            if (selectedNodeHandle != null &&
+                selectedNodeHandle!.objectId == obj.id &&
+                selectedNodeHandle!.target == NodeHandleTarget.outer &&
+                selectedNodeHandle!.polygonIndex == pi &&
+                selectedNodeHandle!.pointIndex >= 0 &&
+                selectedNodeHandle!.pointIndex < poly.outer.length &&
+                selectedNodeHandle!.pointIndex % stepO != 0) {
+              drawNodeSquare(
+                poly.outer[selectedNodeHandle!.pointIndex],
+                selectedNodeHandle!,
+              );
+            }
+            for (var hi = 0; hi < poly.holes.length; hi++) {
+              final hole = poly.holes[hi];
+              final stepH = nodeDisplayStep(hole.points.length);
+              for (var i = 0; i < hole.points.length; i += stepH) {
+                drawNodeSquare(
+                  hole.points[i],
+                  NodeHandleRef(
+                    objectId: obj.id,
+                    target: NodeHandleTarget.hole,
+                    polygonIndex: pi,
+                    holeIndex: hi,
+                    pointIndex: i,
+                  ),
+                );
+              }
+              if (selectedNodeHandle != null &&
+                  selectedNodeHandle!.objectId == obj.id &&
+                  selectedNodeHandle!.target == NodeHandleTarget.hole &&
+                  selectedNodeHandle!.polygonIndex == pi &&
+                  selectedNodeHandle!.holeIndex == hi &&
+                  selectedNodeHandle!.pointIndex >= 0 &&
+                  selectedNodeHandle!.pointIndex < hole.points.length &&
+                  selectedNodeHandle!.pointIndex % stepH != 0) {
+                drawNodeSquare(
+                  hole.points[selectedNodeHandle!.pointIndex],
+                  selectedNodeHandle!,
+                );
+              }
+            }
+          }
+        }
+        final sr = obj.satinRails;
+        if (sr != null) {
+          _drawPolyline(canvas, sr.railA, haloPaint, closed: false);
+          _drawPolyline(canvas, sr.railA, linePaint, closed: false);
+          _drawPolyline(canvas, sr.railB, haloPaint, closed: false);
+          _drawPolyline(canvas, sr.railB, linePaint, closed: false);
+          for (final rung in sr.rungs) {
+            _drawPolyline(canvas, rung.points, linePaint, closed: false);
+          }
+          if (showNodes) {
+            final stepA = nodeDisplayStep(sr.railA.length);
+            for (var i = 0; i < sr.railA.length; i += stepA) {
+              drawNodeSquare(
+                sr.railA[i],
+                NodeHandleRef(
+                  objectId: obj.id,
+                  target: NodeHandleTarget.railA,
+                  pointIndex: i,
+                ),
+              );
+            }
+            if (selectedNodeHandle != null &&
+                selectedNodeHandle!.objectId == obj.id &&
+                selectedNodeHandle!.target == NodeHandleTarget.railA &&
+                selectedNodeHandle!.pointIndex >= 0 &&
+                selectedNodeHandle!.pointIndex < sr.railA.length &&
+                selectedNodeHandle!.pointIndex % stepA != 0) {
+              drawNodeSquare(
+                sr.railA[selectedNodeHandle!.pointIndex],
+                selectedNodeHandle!,
+              );
+            }
+            final stepB = nodeDisplayStep(sr.railB.length);
+            for (var i = 0; i < sr.railB.length; i += stepB) {
+              drawNodeSquare(
+                sr.railB[i],
+                NodeHandleRef(
+                  objectId: obj.id,
+                  target: NodeHandleTarget.railB,
+                  pointIndex: i,
+                ),
+              );
+            }
+            if (selectedNodeHandle != null &&
+                selectedNodeHandle!.objectId == obj.id &&
+                selectedNodeHandle!.target == NodeHandleTarget.railB &&
+                selectedNodeHandle!.pointIndex >= 0 &&
+                selectedNodeHandle!.pointIndex < sr.railB.length &&
+                selectedNodeHandle!.pointIndex % stepB != 0) {
+              drawNodeSquare(
+                sr.railB[selectedNodeHandle!.pointIndex],
+                selectedNodeHandle!,
+              );
+            }
+          }
+        }
+      }
+
+      // Subtle preview dot on hovered edge segment in Node Edit mode.
+      if (showNodes && hoveredSegmentTarget != null) {
+        final pt = viewport.designMmToScreen(
+          hoveredSegmentTarget!.projectedDesignMm.x,
+          hoveredSegmentTarget!.projectedDesignMm.y,
+        );
+        canvas.drawCircle(
+          pt,
+          8.5,
+          Paint()
+            ..color = const Color(0x4414B8A6)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawCircle(
+          pt,
+          4.8,
+          Paint()
+            ..color = const Color(0xDD14B8A6)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawCircle(
+          pt,
+          4.8,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5,
+        );
+      }
+    }
+
+    // 5b. Manual drawing draft overlay (R / S / F)
+    if (activeDrawTool != null && draftPoints.isNotEmpty) {
+      _paintDrawDraft(canvas);
+    }
+
+    // 5c. Vector shape primitive live drag preview (U / O / P)
+    if (shapePreviewPoints != null &&
+        shapePreviewPoints!.length >= 3 &&
+        shapePreviewBoundsMm != null) {
+      _paintShapePreview(canvas);
+    }
+
+    // 6. Box-select marquee
+    final box = selectionBox;
+    if (box != null) {
+      canvas.drawRect(
+        box,
+        Paint()
+          ..color = const Color(0x2206B6D4)
+          ..style = PaintingStyle.fill,
+      );
+      final bp = Paint()
+        ..color = const Color(0xFF06B6D4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6;
+      _drawDashedScreenLine(canvas, box.topLeft, box.topRight, bp);
+      _drawDashedScreenLine(canvas, box.topRight, box.bottomRight, bp);
+      _drawDashedScreenLine(canvas, box.bottomRight, box.bottomLeft, bp);
+      _drawDashedScreenLine(canvas, box.bottomLeft, box.topLeft, bp);
+    }
+
+    // 7. Circular eraser brush cursor
+    if (eraserCenter != null && eraserRadiusPx > 0) {
+      canvas.drawCircle(
+        eraserCenter!,
+        eraserRadiusPx,
+        Paint()
+          ..color = const Color(0x24EF4444)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        eraserCenter!,
+        eraserRadiusPx,
+        Paint()
+          ..color = const Color(0xFFEF4444)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6,
+      );
+    }
+  }
+
+  void _paintSimulatedStitches(Canvas canvas, int rawCurrent) {
+    final current = rawCurrent.clamp(0, simulatorTimeline.totalStitches);
+    final pxPerMm = viewport.pxPerMm;
+    final origin = viewport.designMmToScreen(0, 0);
+
+    canvas.save();
+    canvas.translate(origin.dx, origin.dy);
+    canvas.scale(pxPerMm, pxPerMm);
+
+    final jumpPaint = Paint()
+      ..color = lightFabric
+          ? const Color(0x8864748B)
+          : const Color(0x9994A3B8)
+      ..strokeWidth = 0.14
+      ..style = PaintingStyle.stroke;
+
+    final needleDropPaint = Paint()
+      ..color = (lightFabric ? Colors.black : Colors.white)
+          .withValues(alpha: 0.65)
+      ..strokeWidth = 0.24
+      ..strokeCap = StrokeCap.round;
+
+    var remaining = current;
+    for (final slice in simulatorTimeline.blocks) {
+      if (remaining <= 0) break;
+      final blockStitches = slice.endStitch - slice.startStitch;
+      if (blockStitches <= 0) continue;
+
+      final take = math.min(remaining, blockStitches);
+      final maxCmdIdx = slice.cmdIndexForStitch[take - 1];
+      remaining -= take;
+
+      final baseColor = Color(slice.argb);
+      final hsl = HSLColor.fromColor(baseColor);
+      final underlayPath = Path();
+      final bodyPath = Path();
+      final shadowPath = Path();
+      final sheenPath = Path();
+      final jumpPath = Path();
+      final needleCoords = showNeedleDrops ? <double>[] : null;
+
+      bool hasPrev = false;
+      double prevX = 0.0;
+      double prevY = 0.0;
+      for (var i = 0; i <= maxCmdIdx; i++) {
+        final x = slice.coordsMm[2 * i];
+        final y = slice.coordsMm[2 * i + 1];
+        final cmd = slice.commands[i];
+
+        if (cmd == 0 || cmd == 3) {
+          final isUnderlay = cmd == 3;
+          if (hasPrev) {
+            if (isUnderlay) {
+              underlayPath.moveTo(prevX, prevY);
+              underlayPath.lineTo(x, y);
+            } else {
+              bodyPath.moveTo(prevX, prevY);
+              bodyPath.lineTo(x, y);
+              if (trueView) {
+                shadowPath.moveTo(prevX + 0.03, prevY + 0.05);
+                shadowPath.lineTo(x + 0.03, y + 0.05);
+                final dx = x - prevX;
+                final dy = y - prevY;
+                sheenPath.moveTo(prevX + dx * 0.18, prevY + dy * 0.18);
+                sheenPath.lineTo(prevX + dx * 0.82, prevY + dy * 0.82);
+              }
+            }
+          }
+          if (needleCoords != null && !isUnderlay) {
+            needleCoords.add(x);
+            needleCoords.add(y);
+          }
+        } else if (showJumps && hasPrev) {
+          jumpPath.moveTo(prevX, prevY);
+          jumpPath.lineTo(x, y);
+        }
+        prevX = x;
+        prevY = y;
+        hasPrev = true;
+      }
+
+      if (!trueView || showNeedleDrops) {
+        final underlayColor = hsl
+            .withLightness((hsl.lightness - 0.18).clamp(0.0, 1.0))
+            .toColor()
+            .withValues(alpha: trueView ? 0.24 : 0.45);
+        canvas.drawPath(
+          underlayPath,
+          Paint()
+            ..color = underlayColor
+            ..strokeWidth = 0.16
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+      }
+
+      if (trueView) {
+        canvas.drawPath(
+          shadowPath,
+          Paint()
+            ..color = hsl
+                .withLightness((hsl.lightness - 0.24).clamp(0.0, 1.0))
+                .toColor()
+                .withValues(alpha: 0.36)
+            ..strokeWidth = 0.42
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          bodyPath,
+          Paint()
+            ..color = baseColor
+            ..strokeWidth = 0.38
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          sheenPath,
+          Paint()
+            ..color = hsl
+                .withLightness((hsl.lightness + 0.26).clamp(0.0, 1.0))
+                .toColor()
+                .withValues(alpha: 0.32)
+            ..strokeWidth = 0.10
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+      } else {
+        canvas.drawPath(
+          bodyPath,
+          Paint()
+            ..color = baseColor
+            ..strokeWidth = 0.24
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..style = PaintingStyle.stroke,
+        );
+      }
+
+      if (showJumps) {
+        canvas.drawPath(jumpPath, jumpPaint);
+      }
+      if (needleCoords != null && needleCoords.isNotEmpty) {
+        canvas.drawRawPoints(
+          ui.PointMode.points,
+          Float32List.fromList(needleCoords),
+          needleDropPaint,
+        );
+      }
+    }
+
+    canvas.restore();
+
+    // Crisp screen-space needle crosshair at the current stitch position.
+    if (current > 0) {
+      final info = simulatorTimeline.cursorAt(current);
+      if (info != null) {
+        final pos = viewport.designMmToScreen(info.needleX, info.needleY);
+        final halo = Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.2;
+        final ring = Paint()
+          ..color = const Color(0xFF0F172A)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6;
+        final cross = Paint()
+          ..color = const Color(0xFF0D9488)
+          ..strokeWidth = 1.6;
+        canvas.drawLine(
+          Offset(pos.dx - 11, pos.dy),
+          Offset(pos.dx + 11, pos.dy),
+          halo,
+        );
+        canvas.drawLine(
+          Offset(pos.dx, pos.dy - 11),
+          Offset(pos.dx, pos.dy + 11),
+          halo,
+        );
+        canvas.drawLine(
+          Offset(pos.dx - 11, pos.dy),
+          Offset(pos.dx + 11, pos.dy),
+          cross,
+        );
+        canvas.drawLine(
+          Offset(pos.dx, pos.dy - 11),
+          Offset(pos.dx, pos.dy + 11),
+          cross,
+        );
+        canvas.drawCircle(pos, 6.0, halo);
+        canvas.drawCircle(pos, 6.0, ring);
+        canvas.drawCircle(pos, 3.5, Paint()..color = Color(info.argb));
+      }
+    }
+  }
+
+  void _paintDrawDraft(Canvas canvas) {
+    final screenPts = draftPoints
+        .map((p) => viewport.designMmToScreen(p.x, p.y))
+        .toList(growable: false);
+
+    final strokePaint = Paint()
+      ..color = const Color(0xFF0D9488)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeJoin = StrokeJoin.round
+      ..strokeCap = StrokeCap.round;
+
+    // Translucent ribbon preview for Satin Column draft.
+    if (activeDrawTool == StudioTool.drawSatin && screenPts.length >= 2) {
+      final path = Path()..moveTo(screenPts.first.dx, screenPts.first.dy);
+      for (var i = 1; i < screenPts.length; i++) {
+        path.lineTo(screenPts[i].dx, screenPts[i].dy);
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = drawColor.withValues(alpha: 0.28)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(3.0, drawSatinWidthMm * viewport.pxPerMm)
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    // Translucent fill preview for Tatami Fill draft.
+    if (activeDrawTool == StudioTool.drawTatami && screenPts.length >= 3) {
+      final path = Path()..moveTo(screenPts.first.dx, screenPts.first.dy);
+      for (var i = 1; i < screenPts.length; i++) {
+        path.lineTo(screenPts[i].dx, screenPts[i].dy);
+      }
+      path.close();
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = drawColor.withValues(alpha: 0.26)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(path, strokePaint);
+    } else if (screenPts.length >= 2) {
+      final path = Path()..moveTo(screenPts.first.dx, screenPts.first.dy);
+      for (var i = 1; i < screenPts.length; i++) {
+        path.lineTo(screenPts[i].dx, screenPts[i].dy);
+      }
+      canvas.drawPath(path, strokePaint);
+    }
+
+    // Rubber-band dashed line to live hover coordinate.
+    if (drawHoverDesignMm != null) {
+      final hoverScreen = viewport.designMmToScreen(
+        drawHoverDesignMm!.dx,
+        drawHoverDesignMm!.dy,
+      );
+      final rubberPaint = Paint()
+        ..color = const Color(0xAA0D9488)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4;
+      _drawDashedScreenLine(canvas, screenPts.last, hoverScreen, rubberPaint);
+      if (activeDrawTool == StudioTool.drawTatami && screenPts.length >= 2) {
+        _drawDashedScreenLine(
+          canvas,
+          hoverScreen,
+          screenPts.first,
+          rubberPaint,
+        );
+      }
+    }
+
+    // Vertex dots (highlight first point when snap-closing is available).
+    final snapCloseAvailable = draftPoints.length >= 3 &&
+        (activeDrawTool == StudioTool.drawTatami ||
+            activeDrawTool == StudioTool.drawRunning);
+    for (var i = 0; i < screenPts.length; i++) {
+      final isSnap = i == 0 && snapCloseAvailable;
+      final r = isSnap ? 5.5 : 3.5;
+      canvas.drawCircle(
+        screenPts[i],
+        r,
+        Paint()..color = isSnap ? const Color(0xFF14B8A6) : Colors.white,
+      );
+      canvas.drawCircle(
+        screenPts[i],
+        r,
+        Paint()
+          ..color = const Color(0xFF0F766E)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+    }
+  }
+
+  void _paintShapePreview(Canvas canvas) {
+    final pts = shapePreviewPoints!;
+    final path = Path();
+    final first = viewport.designMmToScreen(pts.first.x, pts.first.y);
+    path.moveTo(first.dx, first.dy);
+    for (var i = 1; i < pts.length; i++) {
+      final p = viewport.designMmToScreen(pts[i].x, pts[i].y);
+      path.lineTo(p.dx, p.dy);
+    }
+    path.close();
+
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = drawColor.withValues(alpha: 0.24)
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = const Color(0xFF0D9488)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    final b = shapePreviewBoundsMm!;
+    final boxScreen = Rect.fromPoints(
+      viewport.designMmToScreen(b.left, b.top),
+      viewport.designMmToScreen(b.right, b.bottom),
+    );
+    final bp = Paint()
+      ..color = const Color(0x880D9488)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+    _drawDashedScreenLine(canvas, boxScreen.topLeft, boxScreen.topRight, bp);
+    _drawDashedScreenLine(canvas, boxScreen.topRight, boxScreen.bottomRight, bp);
+    _drawDashedScreenLine(
+      canvas,
+      boxScreen.bottomRight,
+      boxScreen.bottomLeft,
+      bp,
+    );
+    _drawDashedScreenLine(canvas, boxScreen.bottomLeft, boxScreen.topLeft, bp);
+
+    final label = shapePreviewLabel;
+    if (label != null && label.isNotEmpty) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final pillRect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+          boxScreen.right + 8,
+          boxScreen.bottom + 8,
+          tp.width + 12,
+          tp.height + 6,
+        ),
+        const Radius.circular(5),
+      );
+      canvas.drawRRect(
+        pillRect,
+        Paint()..color = const Color(0xDD0F172A),
+      );
+      tp.paint(canvas, Offset(boxScreen.right + 14, boxScreen.bottom + 11));
+    }
+  }
+
+  void _drawPolyline(
+    Canvas canvas,
+    List<Point2D> ring,
+    Paint paint, {
+    required bool closed,
+  }) {
+    if (ring.length < (closed ? 3 : 2)) return;
+    final path = Path();
+    final first = viewport.designMmToScreen(ring.first.x, ring.first.y);
+    path.moveTo(first.dx, first.dy);
+    for (var i = 1; i < ring.length; i++) {
+      final p = viewport.designMmToScreen(ring[i].x, ring[i].y);
+      path.lineTo(p.dx, p.dy);
+    }
+    if (closed) {
+      path.close();
+    }
+    canvas.drawPath(path, paint);
+  }
+
+  void _drawDashedScreenLine(Canvas canvas, Offset a, Offset b, Paint paint) {
+    final total = (b - a).distance;
+    if (total < 1.0) return;
+    const dash = 5.0;
+    const gap = 3.0;
+    final dir = (b - a) / total;
+    var dist = 0.0;
+    while (dist < total) {
+      final end = math.min(total, dist + dash);
+      canvas.drawLine(a + dir * dist, a + dir * end, paint);
+      dist += dash + gap;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _StudioCanvasPainter oldDelegate) {
+    final oldVp = oldDelegate.viewport;
+    return oldVp.pxPerMm != viewport.pxPerMm ||
+        oldVp.originScreen != viewport.originScreen ||
+        oldVp.hoopWidthMm != viewport.hoopWidthMm ||
+        oldVp.hoopHeightMm != viewport.hoopHeightMm ||
+        oldVp.designCenterX != viewport.designCenterX ||
+        oldVp.designCenterY != viewport.designCenterY ||
+        oldVp.offsetXMm != viewport.offsetXMm ||
+        oldVp.offsetYMm != viewport.offsetYMm ||
+        !identical(oldDelegate.cachedStitchImage, cachedStitchImage) ||
+        oldDelegate.cachedImageBoundsMm != cachedImageBoundsMm ||
+        !listEquals(oldDelegate.visibleObjects, visibleObjects) ||
+        !setEquals(oldDelegate.selectedIds, selectedIds) ||
+        oldDelegate.hoopLabel != hoopLabel ||
+        oldDelegate.hoopOverflow != hoopOverflow ||
+        oldDelegate.lightFabric != lightFabric ||
+        oldDelegate.showGrid != showGrid ||
+        oldDelegate.showHoop != showHoop ||
+        oldDelegate.showVectors != showVectors ||
+        oldDelegate.showNodes != showNodes ||
+        oldDelegate.selectedNodeHandle != selectedNodeHandle ||
+        oldDelegate.activeNodeHandle != activeNodeHandle ||
+        oldDelegate.hoveredSegmentTarget != hoveredSegmentTarget ||
+        oldDelegate.selectionBox != selectionBox ||
+        oldDelegate.eraserCenter != eraserCenter ||
+        oldDelegate.eraserRadiusPx != eraserRadiusPx ||
+        oldDelegate.activeDrawTool != activeDrawTool ||
+        !listEquals(oldDelegate.draftPoints, draftPoints) ||
+        oldDelegate.drawHoverDesignMm != drawHoverDesignMm ||
+        oldDelegate.drawColor != drawColor ||
+        oldDelegate.drawSatinWidthMm != drawSatinWidthMm ||
+        !listEquals(oldDelegate.shapePreviewPoints, shapePreviewPoints) ||
+        oldDelegate.shapePreviewBoundsMm != shapePreviewBoundsMm ||
+        oldDelegate.shapePreviewLabel != shapePreviewLabel ||
+        oldDelegate.simulatorVisible != simulatorVisible ||
+        oldDelegate.simulatorTimeline != simulatorTimeline ||
+        oldDelegate.simulatorStitchNotifier != simulatorStitchNotifier ||
+        oldDelegate.trueView != trueView ||
+        oldDelegate.showJumps != showJumps ||
+        oldDelegate.showNeedleDrops != showNeedleDrops;
+  }
+}

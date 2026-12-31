@@ -1,0 +1,214 @@
+import 'dart:typed_data';
+
+import '../src/rust/api/bridge_api.dart' as rust_api;
+import '../src/rust/geom/boolean.dart';
+import '../src/rust/model/element.dart';
+import '../src/rust/model/geometry.dart';
+import '../src/rust/model/stitch_plan.dart';
+import '../src/rust/open_stitch_bridge.dart';
+import '../src/rust/trace/vtracer_engine.dart';
+
+/// Abstraction over `open_stitch_core` so the docked studio can call the real
+/// Rust FFI/WASM engine in production and accept deterministic fakes in tests.
+abstract class StudioEngine {
+  Future<void> initialize();
+
+  Future<VectorDocument> traceImage({
+    required List<int> imageBytes,
+    required TraceConfig config,
+  });
+
+  Future<VectorDocument> importSvg({
+    required String svgText,
+    required double targetWidthMm,
+  });
+
+  Future<StitchPlan> generateStitches({
+    required List<StudioObject> objects,
+    required MachineConfig machine,
+  });
+
+  Future<StitchPlan> generateStitchesFromDocument({
+    required VectorDocument doc,
+    required StitchParams defaults,
+    required MachineConfig machine,
+  });
+
+  Future<List<String>> autorouteObjectOrder({
+    required List<StudioObject> objects,
+  });
+
+  Future<Uint8List> exportPes({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
+  Future<Uint8List> exportDst({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
+  Future<Uint8List> exportJef({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
+  Future<List<Polygon2D>> booleanPolygons({
+    required List<Polygon2D> subject,
+    required List<Polygon2D> clip,
+    required BooleanOpKind op,
+  });
+
+  Future<List<Polygon2D>> simplifyPolygons({
+    required List<Polygon2D> polygons,
+    required double toleranceMm,
+  });
+
+  Future<String> exportSvg({
+    required List<StudioObject> objects,
+    required String label,
+  });
+}
+
+/// Default production engine backed directly by `open_stitch_core` via
+/// `flutter_rust_bridge` v2 (Windows/macOS/Linux native & Web WASM).
+class RustStudioEngine implements StudioEngine {
+  const RustStudioEngine();
+
+  @override
+  Future<void> initialize() => OpenStitchBridge.ensureInitialized();
+
+  @override
+  Future<VectorDocument> traceImage({
+    required List<int> imageBytes,
+    required TraceConfig config,
+  }) async {
+    await initialize();
+    return rust_api.traceImage(imageBytes: imageBytes, config: config);
+  }
+
+  @override
+  Future<VectorDocument> importSvg({
+    required String svgText,
+    required double targetWidthMm,
+  }) async {
+    await initialize();
+    return rust_api.importSvg(svgText: svgText, targetWidthMm: targetWidthMm);
+  }
+
+  @override
+  Future<StitchPlan> generateStitches({
+    required List<StudioObject> objects,
+    required MachineConfig machine,
+  }) async {
+    await initialize();
+    return rust_api.generateStitches(objects: objects, machine: machine);
+  }
+
+  @override
+  Future<StitchPlan> generateStitchesFromDocument({
+    required VectorDocument doc,
+    required StitchParams defaults,
+    required MachineConfig machine,
+  }) async {
+    await initialize();
+    return rust_api.generateStitchesFromDocument(
+      doc: doc,
+      defaults: defaults,
+      machine: machine,
+    );
+  }
+
+  @override
+  Future<List<String>> autorouteObjectOrder({
+    required List<StudioObject> objects,
+  }) async {
+    await initialize();
+    return rust_api.autorouteObjectOrder(objects: objects);
+  }
+
+  @override
+  Future<Uint8List> exportPes({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    await initialize();
+    return rust_api.exportPes(
+      plan: plan,
+      label: label,
+      offsetXMm: offsetXMm,
+      offsetYMm: offsetYMm,
+    );
+  }
+
+  @override
+  Future<Uint8List> exportDst({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    await initialize();
+    return rust_api.exportDst(
+      plan: plan,
+      label: label,
+      offsetXMm: offsetXMm,
+      offsetYMm: offsetYMm,
+    );
+  }
+
+  @override
+  Future<Uint8List> exportJef({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    await initialize();
+    return rust_api.exportJef(
+      plan: plan,
+      label: label,
+      offsetXMm: offsetXMm,
+      offsetYMm: offsetYMm,
+    );
+  }
+
+  @override
+  Future<List<Polygon2D>> booleanPolygons({
+    required List<Polygon2D> subject,
+    required List<Polygon2D> clip,
+    required BooleanOpKind op,
+  }) async {
+    await initialize();
+    return rust_api.booleanPolygons(subject: subject, clip: clip, op: op);
+  }
+
+  @override
+  Future<List<Polygon2D>> simplifyPolygons({
+    required List<Polygon2D> polygons,
+    required double toleranceMm,
+  }) async {
+    await initialize();
+    return rust_api.simplifyPolygons(
+      polygons: polygons,
+      toleranceMm: toleranceMm,
+    );
+  }
+
+  @override
+  Future<String> exportSvg({
+    required List<StudioObject> objects,
+    required String label,
+  }) async {
+    await initialize();
+    return rust_api.exportSvg(objects: objects, label: label);
+  }
+}

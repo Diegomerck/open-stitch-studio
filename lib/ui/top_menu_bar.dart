@@ -1,0 +1,770 @@
+import 'package:flutter/material.dart';
+
+import '../l10n/app_strings.dart';
+import '../models/machine_preset.dart';
+import '../studio/studio_controller.dart';
+import '../studio/studio_models.dart';
+import 'app_settings.dart';
+
+/// Persistent 48 px Top Menu / Mode Bar for the docked studio workspace.
+class TopMenuBar extends StatelessWidget {
+  const TopMenuBar({
+    super.key,
+    required this.controller,
+    required this.onImportFile,
+    required this.onLoadSample,
+    required this.onOpenProject,
+    required this.onSaveProject,
+    required this.onExportFormat,
+    required this.onOpenSettings,
+  });
+
+  final StudioController controller;
+  final VoidCallback onImportFile;
+  final VoidCallback onLoadSample;
+  final VoidCallback onOpenProject;
+  final VoidCallback onSaveProject;
+  final ValueChanged<EmbroideryExportFormat> onExportFormat;
+  final VoidCallback onOpenSettings;
+
+  static const String _customizeMenuValue = '__customize__';
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = AppSettingsScope.of(context);
+    final s = settings.strings;
+    final preset = settings.machinePreset;
+    final cs = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Material(
+      color: cs.surface,
+      child: Container(
+        height: 48,
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: cs.outlineVariant)),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxW = constraints.maxWidth;
+            final showBrandTitle = maxW >= 1560;
+            final showSimulatorLabel = maxW >= 960;
+            final presetMaxWidth = maxW < 1160 ? 128.0 : 210.0;
+
+            final leftAndCenter = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Brand
+                Tooltip(
+                  message: s.studioTitle,
+                  child: Icon(
+                    Icons.auto_awesome_mosaic_rounded,
+                    size: 18,
+                    color: cs.primary,
+                  ),
+                ),
+                if (showBrandTitle) ...[
+                  const SizedBox(width: 5),
+                  Text(
+                    s.studioTitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 6),
+                _BarDivider(color: cs.outlineVariant),
+                const SizedBox(width: 6),
+
+                // Dual-Mode Workspace Switcher: Vector | Stitch
+                _WorkspaceModeToggle(
+                  mode: controller.workspaceMode,
+                  strings: s,
+                  onChanged: controller.setWorkspaceMode,
+                ),
+                const SizedBox(width: 6),
+                _BarDivider(color: cs.outlineVariant),
+                const SizedBox(width: 4),
+
+                // Core File & Edit actions (always visible without scrolling)
+                IconButton(
+                  tooltip: s.undoTooltip,
+                  onPressed: controller.canUndo ? controller.undo : null,
+                  icon: const Icon(Icons.undo_rounded, size: 17),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                ),
+                IconButton(
+                  tooltip: s.redoTooltip,
+                  onPressed: controller.canRedo ? controller.redo : null,
+                  icon: const Icon(Icons.redo_rounded, size: 17),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                ),
+                IconButton(
+                  tooltip: s.openProjectTooltip,
+                  onPressed: controller.isBusy ? null : onOpenProject,
+                  icon: const Icon(Icons.folder_open_rounded, size: 17),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                ),
+                IconButton(
+                  tooltip: s.saveProjectTooltip,
+                  onPressed: controller.canSaveProject && !controller.isBusy
+                      ? onSaveProject
+                      : null,
+                  icon: const Icon(Icons.save_outlined, size: 17),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 28,
+                    minHeight: 28,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: s.importPngSvgTooltip,
+                  child: OutlinedButton.icon(
+                    onPressed: controller.isBusy ? null : onImportFile,
+                    icon: const Icon(Icons.file_open_outlined, size: 14),
+                    label: Text(
+                      s.importPngSvg,
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: s.loadSampleTooltip,
+                  child: TextButton.icon(
+                    onPressed: controller.isBusy ? null : onLoadSample,
+                    icon: const Icon(Icons.stars_outlined, size: 14),
+                    label: Text(
+                      s.loadSampleShort,
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                _BarDivider(color: cs.outlineVariant),
+                const SizedBox(width: 8),
+
+                // Canvas view mode toggles
+                if (controller.isBusy) ...[
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                _ToggleIconPill(
+                  icon: controller.lightFabric
+                      ? Icons.wb_sunny_outlined
+                      : Icons.nightlight_outlined,
+                  tooltip:
+                      controller.lightFabric ? s.lightFabric : s.darkStudio,
+                  selected: controller.lightFabric,
+                  onTap: controller.toggleLightFabric,
+                ),
+                const SizedBox(width: 3),
+                _ToggleIconPill(
+                  icon: Icons.texture_rounded,
+                  label: s.trueView,
+                  tooltip: s.trueViewTooltip,
+                  selected: controller.trueView,
+                  onTap: controller.toggleTrueView,
+                ),
+                const SizedBox(width: 3),
+                _ToggleIconPill(
+                  icon: Icons.polyline_outlined,
+                  tooltip: s.vectorsTooltip,
+                  selected: controller.showVectors,
+                  onTap: controller.toggleVectors,
+                ),
+                const SizedBox(width: 3),
+                _ToggleIconPill(
+                  icon: Icons.grain_rounded,
+                  tooltip: s.drops,
+                  selected: controller.showNeedleDrops,
+                  onTap: controller.toggleNeedleDrops,
+                ),
+                const SizedBox(width: 3),
+                _ToggleIconPill(
+                  icon: Icons.content_cut_rounded,
+                  tooltip: s.jumps,
+                  selected: controller.showJumps,
+                  onTap: controller.toggleJumps,
+                ),
+                const SizedBox(width: 3),
+                _ToggleIconPill(
+                  icon: Icons.grid_4x4_rounded,
+                  tooltip: s.grid,
+                  selected: controller.showGrid,
+                  onTap: controller.toggleGrid,
+                ),
+                const SizedBox(width: 3),
+                _ToggleIconPill(
+                  icon: Icons.crop_square_rounded,
+                  tooltip: s.hoop,
+                  selected: controller.showHoop,
+                  onTap: controller.toggleHoop,
+                ),
+              ],
+            );
+
+            final rightGroup = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _ExportFormatMenuButton(
+                  canExportStitches:
+                      controller.canExportStitches && !controller.isBusy,
+                  canExportSvg: controller.canExportSvg && !controller.isBusy,
+                  strings: s,
+                  onSelected: onExportFormat,
+                ),
+                const SizedBox(width: 6),
+                _ToggleIconPill(
+                  icon: Icons.play_circle_outline_rounded,
+                  label: showSimulatorLabel ? s.simulator : null,
+                  tooltip: s.simulatorTooltip,
+                  selected: controller.simulatorVisible,
+                  onTap: controller.toggleSimulator,
+                ),
+                const SizedBox(width: 6),
+                _MachinePresetMenuButton(
+                  preset: preset,
+                  strings: s,
+                  maxLabelWidth: presetMaxWidth,
+                  onSelected: (value) {
+                    if (value == _customizeMenuValue) {
+                      onOpenSettings();
+                    } else {
+                      settings.setMachinePresetId(value);
+                    }
+                  },
+                ),
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: s.languageToggleTooltip,
+                  child: Material(
+                    color: cs.surfaceContainer,
+                    borderRadius: BorderRadius.circular(6),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: () => settings.setLanguage(
+                        settings.language == AppLanguage.es
+                            ? AppLanguage.en
+                            : AppLanguage.es,
+                      ),
+                      child: Container(
+                        height: 28,
+                        padding: const EdgeInsets.symmetric(horizontal: 7),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: cs.outlineVariant),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          settings.language == AppLanguage.es ? 'ES' : 'EN',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                IconButton(
+                  tooltip: isDark ? s.switchToLightMode : s.switchToDarkMode,
+                  onPressed: () => settings.setThemeMode(
+                    isDark ? ThemeMode.light : ThemeMode.dark,
+                  ),
+                  icon: Icon(
+                    isDark
+                        ? Icons.light_mode_rounded
+                        : Icons.dark_mode_rounded,
+                    size: 17,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 30,
+                  ),
+                ),
+                IconButton(
+                  tooltip: s.settingsTab,
+                  onPressed: onOpenSettings,
+                  icon: const Icon(Icons.settings_rounded, size: 17),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 30,
+                    minHeight: 30,
+                  ),
+                ),
+              ],
+            );
+
+            if (maxW < 820) {
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: maxW > 16 ? maxW - 16 : 0,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      leftAndCenter,
+                      const SizedBox(width: 6),
+                      _BarDivider(color: cs.outlineVariant),
+                      const SizedBox(width: 6),
+                      rightGroup,
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            return Row(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: leftAndCenter,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                _BarDivider(color: cs.outlineVariant),
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxW * 0.56),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: rightGroup,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _WorkspaceModeToggle extends StatelessWidget {
+  const _WorkspaceModeToggle({
+    required this.mode,
+    required this.strings,
+    required this.onChanged,
+  });
+
+  final StudioWorkspaceMode mode;
+  final AppStrings strings;
+  final ValueChanged<StudioWorkspaceMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    Widget segment({
+      required Key key,
+      required IconData icon,
+      required String label,
+      required String tooltip,
+      required bool selected,
+      required VoidCallback onTap,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        waitDuration: const Duration(milliseconds: 250),
+        child: Material(
+          color: selected ? cs.primary : Colors.transparent,
+          borderRadius: BorderRadius.circular(5),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: key,
+            onTap: onTap,
+            child: Container(
+              height: 26,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    icon,
+                    size: 13.5,
+                    color: selected ? cs.onPrimary : cs.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: selected ? cs.onPrimary : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(color: cs.outlineVariant),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          segment(
+            key: const ValueKey('mode_toggle_vector'),
+            icon: Icons.polyline_rounded,
+            label: strings.workspaceModeVector,
+            tooltip: strings.workspaceModeVectorTooltip,
+            selected: mode == StudioWorkspaceMode.vector,
+            onTap: () => onChanged(StudioWorkspaceMode.vector),
+          ),
+          const SizedBox(width: 2),
+          segment(
+            key: const ValueKey('mode_toggle_stitch'),
+            icon: Icons.gesture_rounded,
+            label: strings.workspaceModeStitch,
+            tooltip: strings.workspaceModeStitchTooltip,
+            selected: mode == StudioWorkspaceMode.stitch,
+            onTap: () => onChanged(StudioWorkspaceMode.stitch),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BarDivider extends StatelessWidget {
+  const _BarDivider({required this.color});
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(width: 1, height: 22, color: color);
+  }
+}
+
+class _ToggleIconPill extends StatelessWidget {
+  const _ToggleIconPill({
+    required this.icon,
+    required this.tooltip,
+    required this.selected,
+    required this.onTap,
+    this.label,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final bool selected;
+  final VoidCallback onTap;
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bg = selected ? cs.primaryContainer : cs.surfaceContainer;
+    final fg = selected ? cs.onPrimaryContainer : cs.onSurfaceVariant;
+    final border = selected ? cs.primary : cs.outlineVariant;
+
+    return Tooltip(
+      message: tooltip,
+      waitDuration: const Duration(milliseconds: 250),
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            height: 30,
+            padding: EdgeInsets.symmetric(horizontal: label != null ? 8 : 6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 15, color: fg),
+                if (label != null) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    label!,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: fg,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ExportFormatMenuButton extends StatelessWidget {
+  const _ExportFormatMenuButton({
+    required this.canExportStitches,
+    required this.canExportSvg,
+    required this.strings,
+    required this.onSelected,
+  });
+
+  final bool canExportStitches;
+  final bool canExportSvg;
+  final AppStrings strings;
+  final ValueChanged<EmbroideryExportFormat> onSelected;
+
+  String _labelFor(EmbroideryExportFormat format) => switch (format) {
+        EmbroideryExportFormat.pes => strings.exportFormatPesLabel,
+        EmbroideryExportFormat.dst => strings.exportFormatDstLabel,
+        EmbroideryExportFormat.jef => strings.exportFormatJefLabel,
+        EmbroideryExportFormat.svg => strings.exportFormatSvgLabel,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final enabled = canExportStitches || canExportSvg;
+    final bg = enabled
+        ? cs.primary
+        : cs.onSurface.withValues(alpha: 0.12);
+    final fg = enabled
+        ? cs.onPrimary
+        : cs.onSurface.withValues(alpha: 0.38);
+
+    return PopupMenuButton<EmbroideryExportFormat>(
+      enabled: enabled,
+      tooltip: strings.exportMenuTooltip,
+      onSelected: onSelected,
+      itemBuilder: (context) => [
+        for (final format in const [
+          EmbroideryExportFormat.pes,
+          EmbroideryExportFormat.dst,
+          EmbroideryExportFormat.jef,
+        ])
+          PopupMenuItem<EmbroideryExportFormat>(
+            value: format,
+            enabled: canExportStitches,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.download_rounded,
+                  size: 16,
+                  color: canExportStitches ? cs.primary : cs.outline,
+                ),
+                const SizedBox(width: 8),
+                Text(_labelFor(format)),
+              ],
+            ),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem<EmbroideryExportFormat>(
+          value: EmbroideryExportFormat.svg,
+          enabled: canExportSvg,
+          child: Row(
+            children: [
+              Icon(
+                Icons.polyline_rounded,
+                size: 16,
+                color: canExportSvg ? cs.primary : cs.outline,
+              ),
+              const SizedBox(width: 8),
+              Text(_labelFor(EmbroideryExportFormat.svg)),
+            ],
+          ),
+        ),
+      ],
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.only(left: 10, right: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.download_rounded, size: 14, color: fg),
+              const SizedBox(width: 5),
+              Text(
+                strings.exportShort,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+              Icon(Icons.arrow_drop_down_rounded, size: 16, color: fg),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MachinePresetMenuButton extends StatelessWidget {
+  const _MachinePresetMenuButton({
+    required this.preset,
+    required this.strings,
+    required this.onSelected,
+    this.maxLabelWidth = 210.0,
+  });
+
+  final MachinePreset preset;
+  final AppStrings strings;
+  final ValueChanged<String> onSelected;
+  final double maxLabelWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return PopupMenuButton<String>(
+      tooltip: strings.machinePresetTitle,
+      onSelected: onSelected,
+      itemBuilder: (context) => [
+        for (final option in MachinePresets.all)
+          PopupMenuItem<String>(
+            value: option.id,
+            child: Row(
+              children: [
+                Icon(
+                  option.id == preset.id
+                      ? Icons.check_circle_rounded
+                      : Icons.circle_outlined,
+                  size: 16,
+                  color: option.id == preset.id
+                      ? cs.primary
+                      : cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    strings.machinePresetDisplayName(option),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  '${option.hoopWidthMm.toInt()}×${option.hoopHeightMm.toInt()} mm',
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem<String>(
+          value: TopMenuBar._customizeMenuValue,
+          child: Row(
+            children: [
+              Icon(Icons.tune_rounded, size: 16, color: cs.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  strings.customizeMachineOption,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: Material(
+        color: cs.surfaceContainer,
+        borderRadius: BorderRadius.circular(6),
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: cs.outlineVariant),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.precision_manufacturing_outlined,
+                size: 14,
+                color: cs.primary,
+              ),
+              const SizedBox(width: 5),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxLabelWidth),
+                child: Text(
+                  '${strings.machinePresetDisplayName(preset)} · ${preset.hoopWidthMm.toInt()}×${preset.hoopHeightMm.toInt()} mm',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurface,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Icon(
+                Icons.arrow_drop_down_rounded,
+                size: 16,
+                color: cs.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

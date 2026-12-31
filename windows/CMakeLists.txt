@@ -87,6 +87,29 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# === Open Stitch Core (Rust FFI DLL) ===
+find_program(CARGO_EXECUTABLE cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{CARGO_HOME}/bin")
+if(CARGO_EXECUTABLE)
+  set(OPEN_STITCH_CORE_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/../rust/open_stitch_core/Cargo.toml")
+  set(OPEN_STITCH_CORE_TARGET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../rust/open_stitch_core/target")
+  set(OPEN_STITCH_CORE_CARGO_PROFILE "$<IF:$<CONFIG:Debug>,dev,release>")
+  set(OPEN_STITCH_CORE_OUT_DIR "$<IF:$<CONFIG:Debug>,debug,release>")
+  set(OPEN_STITCH_CORE_DLL "${OPEN_STITCH_CORE_TARGET_DIR}/${OPEN_STITCH_CORE_OUT_DIR}/open_stitch_core.dll")
+
+  add_custom_target(open_stitch_core_rust ALL
+    COMMAND "${CARGO_EXECUTABLE}" build --manifest-path "${OPEN_STITCH_CORE_MANIFEST}" --profile "${OPEN_STITCH_CORE_CARGO_PROFILE}" --lib
+    COMMENT "Building open_stitch_core Rust library (${OPEN_STITCH_CORE_OUT_DIR})"
+    VERBATIM
+  )
+  add_dependencies(${BINARY_NAME} open_stitch_core_rust)
+
+  install(FILES "${OPEN_STITCH_CORE_DLL}"
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+else()
+  message(WARNING "cargo not found; open_stitch_core.dll will not be built automatically.")
+endif()
+
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

@@ -113,11 +113,23 @@ class BrotherPalette {
   }
 
   /// Finds the nearest Brother thread color to RGB ([r], [g], [b]) using
-  /// perceptual redmean weighted distance.
+  /// perceptual redmean weighted distance with low-luminance warm/dark guards
+  /// mirrored from Rust `model::palette::find_nearest`.
   static BrotherThreadColor findNearest(int r, int g, int b) {
     final cr = r.clamp(0, 255);
     final cg = g.clamp(0, 255);
     final cb = b.clamp(0, 255);
+
+    for (final entry in colors) {
+      if (entry.r == cr && entry.g == cg && entry.b == cb) {
+        return entry;
+      }
+    }
+
+    final lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
+    final maxC = cr > cg ? (cr > cb ? cr : cb) : (cg > cb ? cg : cb);
+    final minC = cr < cg ? (cr < cb ? cr : cb) : (cg < cb ? cg : cb);
+    final chroma = maxC - minC;
 
     var best = colors.first;
     var bestDist = double.infinity;
@@ -127,13 +139,41 @@ class BrotherPalette {
       final dr = cr - entry.r;
       final dg = cg - entry.g;
       final db = cb - entry.b;
-      final dist = (2.0 + rMean / 256.0) * dr * dr +
+      var dist = (2.0 + rMean / 256.0) * dr * dr +
           4.0 * dg * dg +
           (2.0 + (255.0 - rMean) / 256.0) * db * db;
+
+      if (lum < 115.0 && cg <= cr + 14 && entry.g > entry.r + 4) {
+        dist += 45000.0;
+      }
+
+      if (lum < 95.0) {
+        final entryLum = 0.2126 * entry.r + 0.7152 * entry.g + 0.0722 * entry.b;
+        final dLum = lum - entryLum;
+        dist += 6.0 * dLum * dLum;
+
+        if (cg <= cr + 14 && entry.index == 17) {
+          dist += 18000.0;
+        }
+
+        if (lum < 42.0 && maxC < 65) {
+          if (chroma <= 18 &&
+              entry.index != 20 &&
+              entry.index != 23 &&
+              entry.index != 24) {
+            dist += 25000.0;
+          } else if (cr >= cg + 8 &&
+              cr > cb + 12 &&
+              entry.index != 20 &&
+              entry.index != 24) {
+            dist += 25000.0;
+          }
+        }
+      }
+
       if (dist < bestDist) {
         bestDist = dist;
         best = entry;
-        if (dist == 0.0) break;
       }
     }
 
