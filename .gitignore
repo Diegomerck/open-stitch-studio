@@ -54,3 +54,5 @@ rust/**/target/
 dist/
 
 dist/
+
+dist/
