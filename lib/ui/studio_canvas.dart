@@ -71,6 +71,168 @@ class StudioCanvasController extends ChangeNotifier {
   }
 }
 
+class _TravelOverlaySegment {
+  const _TravelOverlaySegment({
+    required this.x0,
+    required this.y0,
+    required this.x1,
+    required this.y1,
+    required this.isTrim,
+  });
+
+  final double x0;
+  final double y0;
+  final double x1;
+  final double y1;
+  final bool isTrim;
+}
+
+void _appendDashedMmSegmentStatic(
+  Path path,
+  double x0,
+  double y0,
+  double x1,
+  double y1, {
+  double dash = 1.1,
+  double gap = 0.7,
+}) {
+  final dx = x1 - x0;
+  final dy = y1 - y0;
+  final total = math.sqrt(dx * dx + dy * dy);
+  if (total < 0.2) return;
+  final ux = dx / total;
+  final uy = dy / total;
+  var d = 0.0;
+  while (d < total) {
+    final end = math.min(total, d + dash);
+    path.moveTo(x0 + ux * d, y0 + uy * d);
+    path.lineTo(x0 + ux * end, y0 + uy * end);
+    d += dash + gap;
+  }
+}
+
+/// Draws Jump (electric cyan) and Trim (vivid magenta) travel lines in a top
+/// overlay pass with a dark casing/halo underneath and crisp endpoint/trim
+/// markers so they stay clearly legible over dense dark stitches.
+void _paintHighContrastTravelOverlay(
+  Canvas canvas,
+  List<_TravelOverlaySegment> segments,
+) {
+  if (segments.isEmpty) return;
+
+  final haloPath = Path();
+  final jumpPath = Path();
+  final trimPath = Path();
+
+  for (final seg in segments) {
+    _appendDashedMmSegmentStatic(haloPath, seg.x0, seg.y0, seg.x1, seg.y1);
+    _appendDashedMmSegmentStatic(
+      seg.isTrim ? trimPath : jumpPath,
+      seg.x0,
+      seg.y0,
+      seg.x1,
+      seg.y1,
+    );
+  }
+
+  // Dark casing/halo underneath both jump and trim dashed lines.
+  canvas.drawPath(
+    haloPath,
+    Paint()
+      ..color = const Color(0xD9090D16)
+      ..strokeWidth = 0.44
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke,
+  );
+  // Vivid electric cyan dashed lines for Jump moves (cmd == 1).
+  canvas.drawPath(
+    jumpPath,
+    Paint()
+      ..color = const Color(0xFF00E5FF)
+      ..strokeWidth = 0.24
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke,
+  );
+  // Vivid magenta dashed lines for Trim moves (cmd == 2).
+  canvas.drawPath(
+    trimPath,
+    Paint()
+      ..color = const Color(0xFFFF2AD4)
+      ..strokeWidth = 0.24
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke,
+  );
+
+  // Crisp small endpoint / trim markers.
+  final markerHalo = Paint()
+    ..color = const Color(0xD9090D16)
+    ..style = PaintingStyle.fill;
+  final jumpDot = Paint()
+    ..color = const Color(0xFF00E5FF)
+    ..style = PaintingStyle.fill;
+  final trimFill = Paint()
+    ..color = const Color(0xFFFF2AD4)
+    ..style = PaintingStyle.fill;
+  final trimCrossHalo = Paint()
+    ..color = const Color(0xD9090D16)
+    ..strokeWidth = 0.26
+    ..strokeCap = StrokeCap.round
+    ..style = PaintingStyle.stroke;
+  final trimCross = Paint()
+    ..color = const Color(0xFFFF2AD4)
+    ..strokeWidth = 0.14
+    ..strokeCap = StrokeCap.round
+    ..style = PaintingStyle.stroke;
+
+  for (final seg in segments) {
+    if (seg.isTrim) {
+      // Small dark-haloed magenta diamond + cross marker at trim endpoints.
+      for (final (mx, my) in [(seg.x0, seg.y0), (seg.x1, seg.y1)]) {
+        const half = 0.42;
+        final haloDiamond = Path()
+          ..moveTo(mx, my - half - 0.10)
+          ..lineTo(mx + half + 0.10, my)
+          ..lineTo(mx, my + half + 0.10)
+          ..lineTo(mx - half - 0.10, my)
+          ..close();
+        final diamond = Path()
+          ..moveTo(mx, my - half)
+          ..lineTo(mx + half, my)
+          ..lineTo(mx, my + half)
+          ..lineTo(mx - half, my)
+          ..close();
+        canvas.drawPath(haloDiamond, markerHalo);
+        canvas.drawPath(diamond, trimFill);
+        canvas.drawLine(
+          Offset(mx - 0.24, my - 0.24),
+          Offset(mx + 0.24, my + 0.24),
+          trimCrossHalo,
+        );
+        canvas.drawLine(
+          Offset(mx - 0.24, my + 0.24),
+          Offset(mx + 0.24, my - 0.24),
+          trimCrossHalo,
+        );
+        canvas.drawLine(
+          Offset(mx - 0.24, my - 0.24),
+          Offset(mx + 0.24, my + 0.24),
+          trimCross,
+        );
+        canvas.drawLine(
+          Offset(mx - 0.24, my + 0.24),
+          Offset(mx + 0.24, my - 0.24),
+          trimCross,
+        );
+      }
+    } else {
+      for (final (mx, my) in [(seg.x0, seg.y0), (seg.x1, seg.y1)]) {
+        canvas.drawCircle(Offset(mx, my), 0.36, markerHalo);
+        canvas.drawCircle(Offset(mx, my), 0.26, jumpDot);
+      }
+    }
+  }
+}
+
 /// Center Infinite Millimeter Hoop Canvas rendering rulers, grid, machine hoop,
 /// and cached `ui.Picture` TrueView / flat stitches directly from Rust's packed
 /// `StitchPlan` (`coordsMm` / `commands`).
@@ -223,18 +385,13 @@ class _StudioCanvasState extends State<StudioCanvas> {
     required bool showNeedleDrops,
     required bool lightFabric,
   }) {
-    final jumpPaint = Paint()
-      ..color = lightFabric
-          ? const Color(0x8864748B)
-          : const Color(0x9994A3B8)
-      ..strokeWidth = 0.14
-      ..style = PaintingStyle.stroke;
-
     final needlePaint = Paint()
       ..color = (lightFabric ? Colors.black : Colors.white)
           .withValues(alpha: 0.65)
       ..strokeWidth = 0.24
       ..strokeCap = StrokeCap.round;
+
+    final travelSegments = showJumps ? <_TravelOverlaySegment>[] : null;
 
     for (final block in plan.blocks) {
       final coords = block.coordsMm;
@@ -253,7 +410,6 @@ class _StudioCanvasState extends State<StudioCanvas> {
       final bodyPath = Path();
       final shadowPath = Path();
       final sheenPath = Path();
-      final jumpPath = Path();
       final needleCoords = showNeedleDrops ? <double>[] : null;
 
       bool hasPrev = false;
@@ -288,9 +444,17 @@ class _StudioCanvasState extends State<StudioCanvas> {
             needleCoords.add(x);
             needleCoords.add(y);
           }
-        } else if (showJumps && hasPrev) {
-          // Jump (1) or Trim (2)
-          _appendDashedMmSegment(jumpPath, prevX, prevY, x, y);
+        } else if (travelSegments != null && hasPrev) {
+          // Jump (1) or Trim (2) collected for top overlay pass.
+          travelSegments.add(
+            _TravelOverlaySegment(
+              x0: prevX,
+              y0: prevY,
+              x1: x,
+              y1: y,
+              isTrim: cmd == 2,
+            ),
+          );
         }
 
         prevX = x;
@@ -366,9 +530,6 @@ class _StudioCanvasState extends State<StudioCanvas> {
         );
       }
 
-      if (showJumps) {
-        canvas.drawPath(jumpPath, jumpPaint);
-      }
       if (needleCoords != null && needleCoords.isNotEmpty) {
         canvas.drawRawPoints(
           ui.PointMode.points,
@@ -377,29 +538,11 @@ class _StudioCanvasState extends State<StudioCanvas> {
         );
       }
     }
-  }
 
-  void _appendDashedMmSegment(
-    Path path,
-    double x0,
-    double y0,
-    double x1,
-    double y1,
-  ) {
-    final dx = x1 - x0;
-    final dy = y1 - y0;
-    final total = math.sqrt(dx * dx + dy * dy);
-    if (total < 0.2) return;
-    const dash = 0.8;
-    const gap = 0.6;
-    final ux = dx / total;
-    final uy = dy / total;
-    var d = 0.0;
-    while (d < total) {
-      final end = math.min(total, d + dash);
-      path.moveTo(x0 + ux * d, y0 + uy * d);
-      path.lineTo(x0 + ux * end, y0 + uy * end);
-      d += dash + gap;
+    // Final top overlay pass so high-contrast Jump/Trim lines stand out above
+    // every dense stitch block.
+    if (travelSegments != null && travelSegments.isNotEmpty) {
+      _paintHighContrastTravelOverlay(canvas, travelSegments);
     }
   }
 
@@ -407,11 +550,15 @@ class _StudioCanvasState extends State<StudioCanvas> {
     final c = widget.controller;
     final preset = c.machinePreset;
     final plan = c.stitchPlan;
-    final b = (plan != null &&
-            (plan.bounds.maxX > plan.bounds.minX ||
-                plan.bounds.maxY > plan.bounds.minY))
-        ? plan.bounds
-        : c.activeBounds;
+    final hasActiveBounds = c.activeBounds.maxX > c.activeBounds.minX ||
+        c.activeBounds.maxY > c.activeBounds.minY;
+    final b = hasActiveBounds
+        ? c.activeBounds
+        : (plan != null &&
+                (plan.bounds.maxX > plan.bounds.minX ||
+                    plan.bounds.maxY > plan.bounds.minY)
+            ? plan.bounds
+            : c.activeBounds);
     final hasDesign = b.maxX > b.minX || b.maxY > b.minY;
 
     return _StudioViewport.compute(
@@ -1039,8 +1186,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
         _dragRawAccumMm = Offset.zero;
         _dragAppliedMm = Offset.zero;
 
-        // Check whether dragging an unlocked selected object independently
-        // (so Smart Guides align it against sibling objects & hoop center).
+        // Check whether dragging an unlocked object (preferring already-selected
+        // objects so a freshly duplicated shape grabs smoothly across its entire
+        // filled body even when overlapping the original).
         final visible = c.visibleTransformedObjects;
         final startMm = vp.screenToDesignMm(_dragStartPointerLocal ?? _lastPanPointer!);
         final hitId = hitTestObjects(
@@ -1048,21 +1196,23 @@ class _StudioCanvasState extends State<StudioCanvas> {
           startMm.dx,
           startMm.dy,
           toleranceMm: math.max(1.5, 8.0 / vp.pxPerMm),
+          preferredIds: c.selectedObjectIds,
         );
         final lockedIds = c.lockedObjectIds;
-        final selectedIds = c.selectedObjectIds;
-        final canTranslateSelected = hitId != null &&
-            selectedIds.contains(hitId) &&
-            !lockedIds.contains(hitId) &&
-            selectedIds.length < visible.length;
 
-        if (canTranslateSelected) {
+        if (hitId != null && !lockedIds.contains(hitId)) {
+          if (!c.selectedObjectIds.contains(hitId)) {
+            c.selectObject(hitId, additive: _isShiftPressed, expandGroup: true);
+          } else if (c.groupIdFor(hitId) != null) {
+            c.expandSelectionToGroups();
+          }
+          final activeSelIds = c.selectedObjectIds;
           _isTranslatingSelected = true;
           final movingObjs = visible
-              .where((o) => selectedIds.contains(o.id) && !lockedIds.contains(o.id))
+              .where((o) => activeSelIds.contains(o.id) && !lockedIds.contains(o.id))
               .toList(growable: false);
           final otherObjs = visible
-              .where((o) => !selectedIds.contains(o.id))
+              .where((o) => !activeSelIds.contains(o.id))
               .toList(growable: false);
           _dragStartMovingBoundsHoopMm =
               _boundsDesignToHoop(computeObjectsBounds(movingObjs), vp);
@@ -1097,6 +1247,16 @@ class _StudioCanvasState extends State<StudioCanvas> {
           maxX: startBounds.maxX + _dragRawAccumMm.dx,
           maxY: startBounds.maxY + _dragRawAccumMm.dy,
         );
+        final originCenter = _isTranslatingSelected
+            ? (c.translateDragOriginCenterHoopMm ??
+                Point2D(
+                  x: (startBounds.minX + startBounds.maxX) * 0.5,
+                  y: (startBounds.minY + startBounds.maxY) * 0.5,
+                ))
+            : Point2D(
+                x: (startBounds.minX + startBounds.maxX) * 0.5,
+                y: (startBounds.minY + startBounds.maxY) * 0.5,
+              );
         final snapRes = computeObjectTranslationSnap(
           movingBoundsHoopMm: candidateBounds,
           otherObjectBoundsHoopMm: _dragOtherBoundsHoopMm,
@@ -1106,6 +1266,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
           smartGuidesEnabled: c.smartGuidesEnabled,
           snapToGrid: c.snapToGrid,
           gridSpacingMm: c.gridSpacingMm,
+          dragOriginCenterHoopMm: originCenter,
           bypassSnap: _isAltPressed,
         );
         targetDelta = Offset(
@@ -1319,7 +1480,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
           mm.dy,
           toleranceMm: math.max(1.5, 8.0 / vp.pxPerMm),
         );
-        c.selectObject(hitId, additive: _isShiftPressed);
+        c.selectObject(hitId, additive: _isShiftPressed, expandGroup: true);
       }
       return;
     }
@@ -1987,6 +2148,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                         ),
                                                       ),
                                                       IconButton(
+                                                        tooltip: s.decreaseSidesTooltip,
                                                         icon: const Icon(
                                                           Icons.remove_rounded,
                                                           size: 14,
@@ -2020,6 +2182,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                         ),
                                                       ),
                                                       IconButton(
+                                                        tooltip: s.increaseSidesTooltip,
                                                         icon: const Icon(
                                                           Icons.add_rounded,
                                                           size: 14,
@@ -2060,6 +2223,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                           ),
                                                         ),
                                                         IconButton(
+                                                          tooltip: s.decreaseInnerRatioTooltip,
                                                           icon: const Icon(
                                                             Icons
                                                                 .remove_rounded,
@@ -2095,6 +2259,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                           ),
                                                         ),
                                                         IconButton(
+                                                          tooltip: s.increaseInnerRatioTooltip,
                                                           icon: const Icon(
                                                             Icons.add_rounded,
                                                             size: 14,
@@ -2600,24 +2765,27 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                 visualDensity:
                                                     VisualDensity.compact,
                                               ),
-                                              InkWell(
-                                                onTap: widget
-                                                    .canvasController.fitHoop,
-                                                borderRadius:
-                                                    BorderRadius.circular(4),
-                                                child: Padding(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                    horizontal: 6,
-                                                    vertical: 4,
-                                                  ),
-                                                  child: Text(
-                                                    '${(widget.canvasController.zoom * 100).round()}%',
-                                                    style: TextStyle(
-                                                      fontSize: 11,
-                                                      fontWeight:
-                                                          FontWeight.w600,
-                                                      color: cs.onSurface,
+                                              Tooltip(
+                                                message: s.zoomResetTooltip,
+                                                child: InkWell(
+                                                  onTap: widget
+                                                      .canvasController.fitHoop,
+                                                  borderRadius:
+                                                      BorderRadius.circular(4),
+                                                  child: Padding(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 4,
+                                                    ),
+                                                    child: Text(
+                                                      '${(widget.canvasController.zoom * 100).round()}%',
+                                                      style: TextStyle(
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                        color: cs.onSurface,
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
@@ -3413,16 +3581,18 @@ class _StudioCanvasPainter extends CustomPainter {
       );
     }
 
-    // 8. Smart Guide alignment lines (subtle teal/cyan)
+    // 8. Smart Guide alignment lines (amber origin, teal hoop center, cyan sibling)
     if (smartGuides.isNotEmpty) {
       for (final g in smartGuides) {
-        final color = g.isHoopCenter
-            ? const Color(0xDD14B8A6)
-            : const Color(0xDD06B6D4);
+        final color = g.isOrigin
+            ? const Color(0xDDF59E0B)
+            : g.isHoopCenter
+                ? const Color(0xDD14B8A6)
+                : const Color(0xDD06B6D4);
         final gp = Paint()
           ..color = color
           ..style = PaintingStyle.stroke
-          ..strokeWidth = g.isHoopCenter ? 1.4 : 1.15;
+          ..strokeWidth = g.isOrigin ? 1.35 : (g.isHoopCenter ? 1.4 : 1.15);
         final a = g.isVertical
             ? viewport.hoopMmToScreen(g.coordHoopMm, g.startCrossHoopMm)
             : viewport.hoopMmToScreen(g.startCrossHoopMm, g.coordHoopMm);
@@ -3578,18 +3748,13 @@ class _StudioCanvasPainter extends CustomPainter {
     canvas.translate(origin.dx, origin.dy);
     canvas.scale(pxPerMm, pxPerMm);
 
-    final jumpPaint = Paint()
-      ..color = lightFabric
-          ? const Color(0x8864748B)
-          : const Color(0x9994A3B8)
-      ..strokeWidth = 0.14
-      ..style = PaintingStyle.stroke;
-
     final needleDropPaint = Paint()
       ..color = (lightFabric ? Colors.black : Colors.white)
           .withValues(alpha: 0.65)
       ..strokeWidth = 0.24
       ..strokeCap = StrokeCap.round;
+
+    final travelSegments = showJumps ? <_TravelOverlaySegment>[] : null;
 
     var remaining = current;
     for (final slice in simulatorTimeline.blocks) {
@@ -3607,7 +3772,6 @@ class _StudioCanvasPainter extends CustomPainter {
       final bodyPath = Path();
       final shadowPath = Path();
       final sheenPath = Path();
-      final jumpPath = Path();
       final needleCoords = showNeedleDrops ? <double>[] : null;
 
       bool hasPrev = false;
@@ -3641,9 +3805,16 @@ class _StudioCanvasPainter extends CustomPainter {
             needleCoords.add(x);
             needleCoords.add(y);
           }
-        } else if (showJumps && hasPrev) {
-          jumpPath.moveTo(prevX, prevY);
-          jumpPath.lineTo(x, y);
+        } else if (travelSegments != null && hasPrev) {
+          travelSegments.add(
+            _TravelOverlaySegment(
+              x0: prevX,
+              y0: prevY,
+              x1: x,
+              y1: y,
+              isTrim: cmd == 2,
+            ),
+          );
         }
         prevX = x;
         prevY = y;
@@ -3712,9 +3883,6 @@ class _StudioCanvasPainter extends CustomPainter {
         );
       }
 
-      if (showJumps) {
-        canvas.drawPath(jumpPath, jumpPaint);
-      }
       if (needleCoords != null && needleCoords.isNotEmpty) {
         canvas.drawRawPoints(
           ui.PointMode.points,
@@ -3722,6 +3890,10 @@ class _StudioCanvasPainter extends CustomPainter {
           needleDropPaint,
         );
       }
+    }
+
+    if (travelSegments != null && travelSegments.isNotEmpty) {
+      _paintHighContrastTravelOverlay(canvas, travelSegments);
     }
 
     canvas.restore();

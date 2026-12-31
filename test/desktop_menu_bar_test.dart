@@ -296,20 +296,23 @@ void main() {
     await tester.tap(find.text(s.closeButton));
     await tester.pumpAndSettle();
 
-    // Help -> About dialog displays v0.8.0
+    // Help -> About dialog displays v0.8.5
     await tester.tap(find.byKey(const ValueKey('menu_help')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('menu_help_about')));
     await tester.pumpAndSettle();
     expect(find.text(s.aboutVersionLabel), findsOneWidget);
-    expect(find.textContaining('v0.8.0'), findsOneWidget);
+    expect(find.textContaining('v0.8.5'), findsOneWidget);
     await tester.tap(find.text(s.closeButton));
     await tester.pumpAndSettle();
 
-    // File -> Exit callback
+    // File -> Exit intercepts dirty document with Save / Don't Save / Cancel
     await tester.tap(find.byKey(const ValueKey('menu_file')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('menu_file_exit')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('confirm_unsaved_dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('confirm_unsaved_dont_save')));
     await tester.pumpAndSettle();
     expect(exited, isTrue);
   });

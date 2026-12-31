@@ -4,10 +4,49 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/machine_preset.dart';
+import '../studio/recent_projects.dart';
 import '../studio/snap_engine.dart';
 
-/// Persists and broadcasts language, appearance, embroidery machine preset, and
-/// snapping preferences for the app.
+/// Supported background auto-save intervals in minutes.
+const List<int> supportedAutoSaveIntervalsMin = [1, 2, 5, 10];
+
+/// Supported maximum auto-save history snapshots retained per project.
+const List<int> supportedMaxAutoSavesPerProject = [1, 3, 5, 10];
+
+/// Clamps/normalizes max auto-saves per project to one of
+/// [supportedMaxAutoSavesPerProject], defaulting to `3`.
+int normalizeMaxAutoSavesPerProject(int raw) {
+  if (supportedMaxAutoSavesPerProject.contains(raw)) return raw;
+  var best = 3;
+  var bestDiff = (raw - best).abs();
+  for (final option in supportedMaxAutoSavesPerProject) {
+    final diff = (raw - option).abs();
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = option;
+    }
+  }
+  return best;
+}
+
+/// Clamps/normalizes an auto-save interval to one of
+/// [supportedAutoSaveIntervalsMin], defaulting to `2` minutes.
+int normalizeAutoSaveIntervalMin(int raw) {
+  if (supportedAutoSaveIntervalsMin.contains(raw)) return raw;
+  var best = 2;
+  var bestDiff = (raw - best).abs();
+  for (final option in supportedAutoSaveIntervalsMin) {
+    final diff = (raw - option).abs();
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = option;
+    }
+  }
+  return best;
+}
+
+/// Persists and broadcasts language, appearance, embroidery machine preset,
+/// snapping, and auto-save recovery preferences for the app.
 class AppSettingsController extends ChangeNotifier {
   AppSettingsController({
     AppLanguage initialLanguage = AppLanguage.es,
@@ -18,6 +57,11 @@ class AppSettingsController extends ChangeNotifier {
     bool initialSnapToGrid = false,
     bool initialSnapToPoints = false,
     double initialGridSpacingMm = 5.0,
+    bool initialAutoSaveEnabled = true,
+    int initialAutoSaveIntervalMin = 2,
+    int initialMaxAutoSavesPerProject = 3,
+    String? initialCustomAutoSaveDir,
+    List<RecentProjectEntry> initialRecentProjects = const [],
   })  : _language = initialLanguage,
         _themeMode = initialThemeMode,
         _machinePresetId = initialMachinePresetId,
@@ -25,7 +69,19 @@ class AppSettingsController extends ChangeNotifier {
         _customHoopHeightMm = initialCustomHoopHeightMm.clamp(40.0, 360.0),
         _snapToGrid = initialSnapToGrid,
         _snapToPoints = initialSnapToPoints,
-        _gridSpacingMm = normalizeGridSpacingMm(initialGridSpacingMm);
+        _gridSpacingMm = normalizeGridSpacingMm(initialGridSpacingMm),
+        _autoSaveEnabled = initialAutoSaveEnabled,
+        _autoSaveIntervalMin =
+            normalizeAutoSaveIntervalMin(initialAutoSaveIntervalMin),
+        _maxAutoSavesPerProject =
+            normalizeMaxAutoSavesPerProject(initialMaxAutoSavesPerProject),
+        _customAutoSaveDir = _normalizeOptionalDir(initialCustomAutoSaveDir),
+        _recentProjects = List<RecentProjectEntry>.from(initialRecentProjects);
+
+  static String? _normalizeOptionalDir(String? raw) {
+    final trimmed = raw?.trim();
+    return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+  }
 
   static const String languageKey = 'oss_language';
   static const String themeModeKey = 'oss_theme_mode';
@@ -35,6 +91,12 @@ class AppSettingsController extends ChangeNotifier {
   static const String snapToGridKey = 'oss_snap_to_grid';
   static const String snapToPointsKey = 'oss_snap_to_points';
   static const String gridSpacingMmKey = 'oss_grid_spacing_mm';
+  static const String autoSaveEnabledKey = 'oss_autosave_enabled';
+  static const String autoSaveIntervalMinKey = 'oss_autosave_interval_min';
+  static const String maxAutoSavesPerProjectKey =
+      'oss_max_autosaves_per_project';
+  static const String customAutoSaveDirKey = 'oss_custom_autosave_dir';
+  static const String recentProjectsKey = 'oss_recent_projects_v1';
 
   AppLanguage _language;
   ThemeMode _themeMode;
@@ -44,6 +106,11 @@ class AppSettingsController extends ChangeNotifier {
   bool _snapToGrid;
   bool _snapToPoints;
   double _gridSpacingMm;
+  bool _autoSaveEnabled;
+  int _autoSaveIntervalMin;
+  int _maxAutoSavesPerProject;
+  String? _customAutoSaveDir;
+  List<RecentProjectEntry> _recentProjects;
 
   AppLanguage get language => _language;
   ThemeMode get themeMode => _themeMode;
@@ -53,6 +120,12 @@ class AppSettingsController extends ChangeNotifier {
   bool get snapToGrid => _snapToGrid;
   bool get snapToPoints => _snapToPoints;
   double get gridSpacingMm => _gridSpacingMm;
+  bool get autoSaveEnabled => _autoSaveEnabled;
+  int get autoSaveIntervalMin => _autoSaveIntervalMin;
+  int get maxAutoSavesPerProject => _maxAutoSavesPerProject;
+  String? get customAutoSaveDir => _customAutoSaveDir;
+  List<RecentProjectEntry> get recentProjects =>
+      List.unmodifiable(_recentProjects);
 
   AppStrings get strings => AppStrings.forLanguage(_language);
 
@@ -75,6 +148,11 @@ class AppSettingsController extends ChangeNotifier {
       final savedSnapGrid = prefs.getBool(snapToGridKey);
       final savedSnapPoints = prefs.getBool(snapToPointsKey);
       final savedGridSpacing = prefs.getDouble(gridSpacingMmKey);
+      final savedAutoSaveEnabled = prefs.getBool(autoSaveEnabledKey);
+      final savedAutoSaveInterval = prefs.getInt(autoSaveIntervalMinKey);
+      final savedMaxAutoSaves = prefs.getInt(maxAutoSavesPerProjectKey);
+      final savedCustomAutoSaveDir = prefs.getString(customAutoSaveDirKey);
+      final savedRecentRaw = prefs.getString(recentProjectsKey);
 
       final nextLang = savedLang == 'en' ? AppLanguage.en : AppLanguage.es;
       final nextTheme =
@@ -85,6 +163,17 @@ class AppSettingsController extends ChangeNotifier {
       final nextSnapGrid = savedSnapGrid ?? false;
       final nextSnapPoints = savedSnapPoints ?? false;
       final nextGridSpacing = normalizeGridSpacingMm(savedGridSpacing ?? 5.0);
+      final nextAutoSaveEnabled = savedAutoSaveEnabled ?? true;
+      final nextAutoSaveInterval =
+          normalizeAutoSaveIntervalMin(savedAutoSaveInterval ?? 2);
+      final nextMaxAutoSaves =
+          normalizeMaxAutoSavesPerProject(savedMaxAutoSaves ?? 3);
+      final nextCustomAutoSaveDir =
+          _normalizeOptionalDir(savedCustomAutoSaveDir);
+      final nextRecentProjects =
+          (savedRecentRaw != null && savedRecentRaw.isNotEmpty)
+              ? decodeRecentProjectsJson(savedRecentRaw)
+              : const <RecentProjectEntry>[];
 
       final changed = nextLang != _language ||
           nextTheme != _themeMode ||
@@ -93,7 +182,12 @@ class AppSettingsController extends ChangeNotifier {
           nextCustomH != _customHoopHeightMm ||
           nextSnapGrid != _snapToGrid ||
           nextSnapPoints != _snapToPoints ||
-          nextGridSpacing != _gridSpacingMm;
+          nextGridSpacing != _gridSpacingMm ||
+          nextAutoSaveEnabled != _autoSaveEnabled ||
+          nextAutoSaveInterval != _autoSaveIntervalMin ||
+          nextMaxAutoSaves != _maxAutoSavesPerProject ||
+          nextCustomAutoSaveDir != _customAutoSaveDir ||
+          nextRecentProjects.length != _recentProjects.length;
 
       _language = nextLang;
       _themeMode = nextTheme;
@@ -103,6 +197,11 @@ class AppSettingsController extends ChangeNotifier {
       _snapToGrid = nextSnapGrid;
       _snapToPoints = nextSnapPoints;
       _gridSpacingMm = nextGridSpacing;
+      _autoSaveEnabled = nextAutoSaveEnabled;
+      _autoSaveIntervalMin = nextAutoSaveInterval;
+      _maxAutoSavesPerProject = nextMaxAutoSaves;
+      _customAutoSaveDir = nextCustomAutoSaveDir;
+      _recentProjects = List<RecentProjectEntry>.from(nextRecentProjects);
       if (changed) notifyListeners();
     } catch (_) {
       // Safe fallback: keep current in-memory defaults.
@@ -216,6 +315,106 @@ class AppSettingsController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setDouble(gridSpacingMmKey, normalized);
+    } catch (_) {}
+  }
+
+  /// Updates and persists background auto-save enabled state.
+  Future<void> setAutoSaveEnabled(bool enabled) async {
+    if (_autoSaveEnabled == enabled) return;
+    _autoSaveEnabled = enabled;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(autoSaveEnabledKey, enabled);
+    } catch (_) {}
+  }
+
+  /// Updates and persists background auto-save interval (`1`, `2`, `5`, `10` min).
+  Future<void> setAutoSaveIntervalMin(int minutes) async {
+    final normalized = normalizeAutoSaveIntervalMin(minutes);
+    if (_autoSaveIntervalMin == normalized) return;
+    _autoSaveIntervalMin = normalized;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(autoSaveIntervalMinKey, normalized);
+    } catch (_) {}
+  }
+
+  /// Updates and persists the maximum auto-save snapshots retained per project
+  /// (`1`, `3`, `5`, `10`).
+  Future<void> setMaxAutoSavesPerProject(int count) async {
+    final normalized = normalizeMaxAutoSavesPerProject(count);
+    if (_maxAutoSavesPerProject == normalized) return;
+    _maxAutoSavesPerProject = normalized;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(maxAutoSavesPerProjectKey, normalized);
+    } catch (_) {}
+  }
+
+  /// Updates and persists a custom auto-save directory path (`null` or empty
+  /// resets back to the platform default app-data folder).
+  Future<void> setCustomAutoSaveDir(String? dirPath) async {
+    final normalized = _normalizeOptionalDir(dirPath);
+    if (_customAutoSaveDir == normalized) return;
+    _customAutoSaveDir = normalized;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (normalized == null) {
+        await prefs.remove(customAutoSaveDirKey);
+      } else {
+        await prefs.setString(customAutoSaveDirKey, normalized);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistRecentProjects() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        recentProjectsKey,
+        encodeRecentProjectsJson(_recentProjects),
+      );
+    } catch (_) {}
+  }
+
+  /// Inserts or replaces a project entry in `File → Open Recent`, strictly
+  /// deduplicating to at most 1 entry per project.
+  Future<void> recordRecentProject(
+    RecentProjectEntry entry, {
+    String? replaceProjectKey,
+  }) async {
+    _recentProjects = deduplicateRecentProjects(
+      _recentProjects,
+      entry,
+      replaceProjectKey: replaceProjectKey,
+    );
+    notifyListeners();
+    await _persistRecentProjects();
+  }
+
+  /// Removes any recent project entry pointing to a deleted auto-save snapshot.
+  Future<void> removeRecentProjectsBySnapshotId(String snapshotId) async {
+    final before = _recentProjects.length;
+    _recentProjects = _recentProjects
+        .where((e) => e.autoSaveSnapshotId != snapshotId)
+        .toList();
+    if (_recentProjects.length == before) return;
+    notifyListeners();
+    await _persistRecentProjects();
+  }
+
+  /// Clears all entries from `File → Open Recent`.
+  Future<void> clearRecentProjects() async {
+    if (_recentProjects.isEmpty) return;
+    _recentProjects = const [];
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(recentProjectsKey);
     } catch (_) {}
   }
 }

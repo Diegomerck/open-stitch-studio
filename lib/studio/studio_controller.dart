@@ -13,6 +13,7 @@ import '../src/rust/model/geometry.dart';
 import '../src/rust/model/stitch_plan.dart';
 import '../src/rust/trace/vtracer_engine.dart';
 import 'bezier_path.dart';
+import 'recent_projects.dart';
 import 'snap_engine.dart';
 import 'studio_engine.dart';
 import 'studio_models.dart';
@@ -31,6 +32,7 @@ class _StudioSnapshot {
     required this.offsetXMm,
     required this.offsetYMm,
     required this.designLabel,
+    required this.revision,
   });
 
   final List<StudioItem> items;
@@ -45,6 +47,7 @@ class _StudioSnapshot {
   final double offsetXMm;
   final double offsetYMm;
   final String designLabel;
+  final int revision;
 }
 
 /// Central state controller for the docked Wilcom/Inkscape-style Studio.
@@ -68,16 +71,24 @@ class StudioController extends ChangeNotifier {
 
   static const int _maxHistory = 40;
   static const Duration _regenDebounce = Duration(milliseconds: 80);
+  static int _projectIdSeq = 0;
 
   MachinePreset _machinePreset;
 
   // Source asset metadata (for re-tracing with updated vtracer params).
+  String _projectId = 'proj_${++_projectIdSeq}';
   Uint8List? _sourceImageBytes;
   String? _sourceSvgText;
   String? _sourceFileName;
+  String? _projectFilePath;
   bool _isSvgSource = false;
   int _sourceWidthPx = 0;
   int _sourceHeightPx = 0;
+
+  // Revision-based dirty tracking (0 = clean blank/loaded).
+  int _revisionSeq = 0;
+  int _currentRevision = 0;
+  int _savedRevision = 0;
 
   // Tracing configuration.
   TraceConfig _traceConfig;
@@ -144,6 +155,7 @@ class StudioController extends ChangeNotifier {
   double _gridSpacingMm = 5.0;
   bool _smartGuidesEnabled = true;
   bool _isTranslatingObjects = false;
+  Point2D? _translateDragOriginCenterHoopMm;
 
   // Status & concurrency control.
   bool _isBusy = false;
@@ -161,9 +173,13 @@ class StudioController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   MachinePreset get machinePreset => _machinePreset;
+  String get projectId => _projectId;
   Uint8List? get sourceImageBytes => _sourceImageBytes;
   String? get sourceSvgText => _sourceSvgText;
   String? get sourceFileName => _sourceFileName;
+  String? get projectFilePath => _projectFilePath;
+  bool get isDirty => _currentRevision != _savedRevision;
+  int get changeRevision => _currentRevision;
   bool get isSvgSource => _isSvgSource;
   bool get hasRasterSource => _sourceImageBytes != null && !_isSvgSource;
   int get sourceWidthPx => _sourceWidthPx;
@@ -381,6 +397,8 @@ class StudioController extends ChangeNotifier {
   bool get snapToPoints => _snapToPoints;
   double get gridSpacingMm => _gridSpacingMm;
   bool get smartGuidesEnabled => _smartGuidesEnabled;
+  Point2D? get translateDragOriginCenterHoopMm =>
+      _translateDragOriginCenterHoopMm;
   bool get hasUnlockedSelection => selectedItems.any((i) => !i.locked);
 
   bool get isBusy => _isBusy;
@@ -454,6 +472,22 @@ class StudioController extends ChangeNotifier {
   // History (Undo / Redo)
   // ---------------------------------------------------------------------------
 
+  void markDirty() {
+    _currentRevision = ++_revisionSeq;
+    _safeNotify();
+  }
+
+  void markSaved({String? fileName, String? filePath}) {
+    _savedRevision = _currentRevision;
+    if (fileName != null) _sourceFileName = fileName;
+    if (filePath != null && filePath.trim().isNotEmpty) {
+      final normalized = normalizeProjectPath(filePath);
+      _projectFilePath = normalized;
+      _projectId = canonicalProjectPathKey(normalized);
+    }
+    _safeNotify();
+  }
+
   _StudioSnapshot _captureSnapshot() => _StudioSnapshot(
         items: List<StudioItem>.from(_items),
         selectedObjectIds: Set<String>.from(_selectedObjectIds),
@@ -467,6 +501,7 @@ class StudioController extends ChangeNotifier {
         offsetXMm: _offsetXMm,
         offsetYMm: _offsetYMm,
         designLabel: _designLabel,
+        revision: _currentRevision,
       );
 
   void _pushUndo() {
@@ -475,6 +510,7 @@ class StudioController extends ChangeNotifier {
       _undoStack.removeAt(0);
     }
     _redoStack.clear();
+    _currentRevision = ++_revisionSeq;
   }
 
   void _applySnapshot(_StudioSnapshot snap) {
@@ -491,6 +527,7 @@ class StudioController extends ChangeNotifier {
     _offsetXMm = snap.offsetXMm;
     _offsetYMm = snap.offsetYMm;
     _designLabel = snap.designLabel;
+    _currentRevision = snap.revision;
     _rebuildTransformedObjects();
   }
 
@@ -530,12 +567,16 @@ class StudioController extends ChangeNotifier {
       final config = copyTraceConfig(_traceConfig, targetWidthMm: traceTarget);
       final doc = await engine.traceImage(imageBytes: bytes, config: config);
 
+      _projectId = 'proj_${++_projectIdSeq}';
       _sourceImageBytes = bytes;
       _sourceSvgText = null;
       _sourceFileName = fileName;
+      _projectFilePath = null;
       _isSvgSource = false;
       _traceConfig = config;
       _designLabel = sanitizeDesignLabel(baseName);
+      _currentRevision = ++_revisionSeq;
+      _savedRevision = -1;
       _applyVectorDocument(doc);
       await _runGenerateStitchesNow();
     } catch (e) {
@@ -561,12 +602,16 @@ class StudioController extends ChangeNotifier {
         targetWidthMm: targetW,
       );
 
+      _projectId = 'proj_${++_projectIdSeq}';
       _sourceImageBytes = null;
       _sourceSvgText = svgText;
       _sourceFileName = fileName;
+      _projectFilePath = null;
       _isSvgSource = true;
       _designLabel = sanitizeDesignLabel(baseName);
       _traceConfig = copyTraceConfig(_traceConfig, targetWidthMm: targetW);
+      _currentRevision = ++_revisionSeq;
+      _savedRevision = -1;
       _applyVectorDocument(doc);
       await _runGenerateStitchesNow();
     } catch (e) {
@@ -633,7 +678,10 @@ class StudioController extends ChangeNotifier {
       maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
     );
     final rawObjects = studioObjectsFromVectorDocument(doc, defaults);
-    _items = rawObjects.map((o) => StudioItem(baseObject: o)).toList();
+    final autoGroupId = rawObjects.length > 1 ? 'G1' : null;
+    _items = rawObjects
+        .map((o) => StudioItem(baseObject: o, groupId: autoGroupId))
+        .toList();
 
     final bounds = computeObjectsBounds(rawObjects);
     final bw = math.max(0.0, bounds.maxX - bounds.minX);
@@ -654,8 +702,10 @@ class StudioController extends ChangeNotifier {
     _selectedNodeHandle = null;
     _draftPoints = const [];
     _bezierDraftAnchors = const [];
-    _groupCounter = 0;
+    _groupCounter = autoGroupId != null ? 1 : 0;
     _isDraggingNode = false;
+    _isTranslatingObjects = false;
+    _translateDragOriginCenterHoopMm = null;
     _simulatorTimeline = SimulatorTimeline.empty;
     simulatorStitchNotifier.value = 0;
     _simulatorPlaying = false;
@@ -2125,23 +2175,101 @@ class StudioController extends ChangeNotifier {
 
   void toggleSmartGuides() => setSmartGuidesEnabled(!_smartGuidesEnabled);
 
-  /// Begins translating the unlocked selected objects independently of the rest
-  /// of the design (recording one Undo snapshot).
+  /// Returns the group identifier for active item [id], or `null` if ungrouped.
+  String? groupIdFor(String id) {
+    for (final item in _items) {
+      if (!item.excluded && item.id == id) return item.groupId;
+    }
+    return null;
+  }
+
+  Set<String> _expandedActiveIdsForSelection(Set<String> seedIds) {
+    if (seedIds.isEmpty) return const {};
+    final groupIds = <String>{};
+    for (final item in _items) {
+      if (!item.excluded &&
+          seedIds.contains(item.id) &&
+          item.groupId != null) {
+        groupIds.add(item.groupId!);
+      }
+    }
+    if (groupIds.isEmpty) {
+      return _items
+          .where((i) => !i.excluded && seedIds.contains(i.id))
+          .map((i) => i.id)
+          .toSet();
+    }
+    return _items
+        .where(
+          (i) =>
+              !i.excluded &&
+              (seedIds.contains(i.id) ||
+                  (i.groupId != null && groupIds.contains(i.groupId))),
+        )
+        .map((i) => i.id)
+        .toSet();
+  }
+
+  /// Expands the current selection to include all active siblings sharing a
+  /// non-null `groupId` with any selected item.
+  void expandSelectionToGroups() {
+    final expanded = _expandedActiveIdsForSelection(_selectedObjectIds);
+    if (expanded.length == _selectedObjectIds.length &&
+        expanded.every(_selectedObjectIds.contains)) {
+      return;
+    }
+    _selectedObjectIds = expanded;
+    _safeNotify();
+  }
+
+  Set<String> _unlockedTranslateTargetIds() {
+    final expanded = _expandedActiveIdsForSelection(_selectedObjectIds);
+    return _items
+        .where((i) => !i.excluded && !i.locked && expanded.contains(i.id))
+        .map((i) => i.id)
+        .toSet();
+  }
+
+  /// Begins translating the unlocked selected objects (and any grouped
+  /// siblings) independently of the rest of the design (recording one Undo
+  /// snapshot, capturing the drag-start bounding-box center in hoop-mm space
+  /// for exact origin snapping, and cancelling any in-flight stitch
+  /// regeneration so mid-drag state stays crisp).
   void beginObjectTranslate() {
     if (_isTranslatingObjects) return;
-    if (!hasUnlockedSelection) return;
+    final targetIds = _unlockedTranslateTargetIds();
+    if (targetIds.isEmpty) return;
+    _debounceTimer?.cancel();
+    _genNonce++;
+    _isBusy = false;
     _isTranslatingObjects = true;
+
+    final targets = _transformedActiveObjects
+        .where((o) => targetIds.contains(o.id))
+        .toList(growable: false);
+    if (targets.isNotEmpty) {
+      final tb = computeObjectsBounds(targets);
+      final designCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final designCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      final targetCx = (tb.minX + tb.maxX) * 0.5;
+      final targetCy = (tb.minY + tb.maxY) * 0.5;
+      _translateDragOriginCenterHoopMm = Point2D(
+        x: targetCx - designCx + _offsetXMm,
+        y: targetCy - designCy + _offsetYMm,
+      );
+    } else {
+      _translateDragOriginCenterHoopMm = null;
+    }
+
     _pushUndo();
   }
 
-  /// Translates unlocked selected objects by `(dxDesignMm, dyDesignMm)` in
-  /// design-mm space while preserving unselected objects' hoop coordinates.
+  /// Translates unlocked selected objects (and any grouped siblings) by
+  /// `(dxDesignMm, dyDesignMm)` in design-mm space while preserving unselected
+  /// objects' hoop coordinates.
   void updateObjectTranslate(double dxDesignMm, double dyDesignMm) {
     if (dxDesignMm.abs() < 1e-9 && dyDesignMm.abs() < 1e-9) return;
-    final unlockedIds = selectedItems
-        .where((i) => !i.locked)
-        .map((i) => i.id)
-        .toSet();
+    final unlockedIds = _unlockedTranslateTargetIds();
     if (unlockedIds.isEmpty) return;
 
     final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
@@ -2179,6 +2307,7 @@ class StudioController extends ChangeNotifier {
   void endObjectTranslate() {
     if (!_isTranslatingObjects) return;
     _isTranslatingObjects = false;
+    _translateDragOriginCenterHoopMm = null;
     _scheduleRegenerate(immediate: true);
   }
 
@@ -2186,7 +2315,11 @@ class StudioController extends ChangeNotifier {
   // Selection
   // ---------------------------------------------------------------------------
 
-  void selectObject(String? id, {bool additive = false}) {
+  void selectObject(
+    String? id, {
+    bool additive = false,
+    bool expandGroup = false,
+  }) {
     if (id == null) {
       if (_selectedObjectIds.isEmpty && _selectedNodeHandle == null) return;
       _selectedObjectIds = const {};
@@ -2195,12 +2328,22 @@ class StudioController extends ChangeNotifier {
       return;
     }
 
+    final targetIds = expandGroup
+        ? _expandedActiveIdsForSelection({id})
+        : <String>{id};
+    if (targetIds.isEmpty) return;
+
     if (additive) {
       final next = Set<String>.from(_selectedObjectIds);
-      if (!next.remove(id)) next.add(id);
+      final allPresent = targetIds.every(next.contains);
+      if (allPresent) {
+        next.removeAll(targetIds);
+      } else {
+        next.addAll(targetIds);
+      }
       _selectedObjectIds = next;
     } else {
-      _selectedObjectIds = {id};
+      _selectedObjectIds = targetIds;
     }
     if (_selectedNodeHandle != null &&
         !_selectedObjectIds.contains(_selectedNodeHandle!.objectId)) {
@@ -2241,23 +2384,69 @@ class StudioController extends ChangeNotifier {
     _safeNotify();
   }
 
-  /// Duplicates every unlocked selected object offset by `(+4, +4) mm`,
-  /// assigns fresh unique IDs (and fresh group IDs for grouped selections),
-  /// selects the duplicates, supports Undo/Redo, and regenerates stitches.
-  void duplicateSelectedObjects({double offsetMm = 4.0}) {
+  /// Duplicates every unlocked selected object offset by `(+offsetMm, +offsetMm)`
+  /// (default `(+3.0, +3.0) mm`), clamped inside the active machine hoop bounds
+  /// when near an edge, assigns fresh unique IDs (and fresh group IDs for
+  /// grouped selections), selects the duplicates, supports Undo/Redo, and
+  /// regenerates stitches.
+  void duplicateSelectedObjects({double offsetMm = 3.0}) {
     final targets = selectedItems.where((i) => !i.locked).toList();
     if (targets.isEmpty) return;
 
     final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
     final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+
+    // Compute current hoop-mm bounds of the selected targets to clamp offset
+    // cleanly inside the active machine hoop when near an edge.
+    final selTransformed = <StudioObject>[];
+    for (final item in targets) {
+      final tIdx = _transformedActiveObjects.indexWhere((o) => o.id == item.id);
+      selTransformed.add(
+        tIdx >= 0 ? _transformedActiveObjects[tIdx] : item.baseObject,
+      );
+    }
+    final selBoundsDesign = computeObjectsBounds(selTransformed);
+    final designCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final designCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    final selMinXHoop = selBoundsDesign.minX - designCx + _offsetXMm;
+    final selMaxXHoop = selBoundsDesign.maxX - designCx + _offsetXMm;
+    final selMinYHoop = selBoundsDesign.minY - designCy + _offsetYMm;
+    final selMaxYHoop = selBoundsDesign.maxY - designCy + _offsetYMm;
+
+    double clampAxisOffset(double minH, double maxH, double halfHoop) {
+      if (maxH + offsetMm <= halfHoop && minH + offsetMm >= -halfHoop) {
+        return offsetMm;
+      }
+      if (halfHoop - maxH >= 0.5) {
+        return math.min(offsetMm, halfHoop - maxH);
+      }
+      if (minH - offsetMm >= -halfHoop) {
+        return -offsetMm;
+      }
+      return (halfHoop - maxH).clamp(-offsetMm, offsetMm);
+    }
+
+    final dxDesignMm = clampAxisOffset(
+      selMinXHoop,
+      selMaxXHoop,
+      _machinePreset.hoopWidthMm * 0.5,
+    );
+    final dyDesignMm = clampAxisOffset(
+      selMinYHoop,
+      selMaxYHoop,
+      _machinePreset.hoopHeightMm * 0.5,
+    );
+
     final rad = -_rotationDeg * math.pi / 180.0;
     final cosA = math.cos(rad);
     final sinA = math.sin(rad);
-    final baseDx = (offsetMm * cosA - offsetMm * sinA) / (sx.abs() < 1e-6 ? 1.0 : sx);
-    final baseDy = (offsetMm * sinA + offsetMm * cosA) / (sy.abs() < 1e-6 ? 1.0 : sy);
+    final safeSx = sx.abs() < 1e-6 ? 1.0 : sx;
+    final safeSy = sy.abs() < 1e-6 ? 1.0 : sy;
+    final baseDx = (dxDesignMm * cosA - dyDesignMm * sinA) / safeSx;
+    final baseDy = (dxDesignMm * sinA + dyDesignMm * cosA) / safeSy;
 
-    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
-    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    final oldCx = designCx;
+    final oldCy = designCy;
 
     _pushUndo();
     final groupMap = <String, String>{};
@@ -2323,6 +2512,7 @@ class StudioController extends ChangeNotifier {
     final nextItems = List<StudioItem>.from(_items);
     nextItems[idx] = nextItems[idx].copyWith(locked: !nextItems[idx].locked);
     _items = nextItems;
+    _currentRevision = ++_revisionSeq;
     _safeNotify();
   }
 
@@ -2430,7 +2620,11 @@ class StudioController extends ChangeNotifier {
   }) {
     final idx = _items.indexWhere((i) => i.id == id);
     if (idx < 0 || _items[idx].locked) return;
-    if (immediate) _pushUndo();
+    if (immediate) {
+      _pushUndo();
+    } else {
+      _currentRevision = ++_revisionSeq;
+    }
     final nextItems = List<StudioItem>.from(_items);
     nextItems[idx] = nextItems[idx].copyWith(
       baseObject: copyStudioObject(nextItems[idx].baseObject, params: params),
@@ -2558,7 +2752,11 @@ class StudioController extends ChangeNotifier {
         (nextWidth - item.strokeWidthMm).abs() < 1e-4) {
       return;
     }
-    if (recordUndo) _pushUndo();
+    if (recordUndo) {
+      _pushUndo();
+    } else {
+      _currentRevision = ++_revisionSeq;
+    }
     final nextItems = List<StudioItem>.from(_items);
     nextItems[idx] = item.copyWith(
       strokeColorIndex: nextColorIdx,
@@ -2603,7 +2801,11 @@ class StudioController extends ChangeNotifier {
       (i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id),
     );
     if (!targets) return;
-    if (recordUndo) _pushUndo();
+    if (recordUndo) {
+      _pushUndo();
+    } else {
+      _currentRevision = ++_revisionSeq;
+    }
     _items = _items.map((item) {
       if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
         final nextColorIdx =
@@ -2638,7 +2840,11 @@ class StudioController extends ChangeNotifier {
       (i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id),
     );
     if (!hasTarget) return;
-    if (immediate) _pushUndo();
+    if (immediate) {
+      _pushUndo();
+    } else {
+      _currentRevision = ++_revisionSeq;
+    }
     _items = _items.map((item) {
       if (!item.excluded && !item.locked && _selectedObjectIds.contains(item.id)) {
         return item.copyWith(
@@ -2838,7 +3044,11 @@ class StudioController extends ChangeNotifier {
         (nextH - _targetHeightMm).abs() < 0.01) {
       return;
     }
-    if (immediate) _pushUndo();
+    if (immediate) {
+      _pushUndo();
+    } else {
+      _currentRevision = ++_revisionSeq;
+    }
     _targetWidthMm = nextW;
     _targetHeightMm = nextH;
     _traceConfig = copyTraceConfig(_traceConfig, targetWidthMm: nextW);
@@ -2848,7 +3058,11 @@ class StudioController extends ChangeNotifier {
   void setRotationDeg(double deg, {bool immediate = false}) {
     final normalized = deg % 360.0;
     if ((normalized - _rotationDeg).abs() < 0.01) return;
-    if (immediate) _pushUndo();
+    if (immediate) {
+      _pushUndo();
+    } else {
+      _currentRevision = ++_revisionSeq;
+    }
     _rotationDeg = normalized;
     _scheduleRegenerate(immediate: immediate);
   }
@@ -2881,6 +3095,7 @@ class StudioController extends ChangeNotifier {
     final sanitized = sanitizeDesignLabel(label);
     if (sanitized == _designLabel) return;
     _designLabel = sanitized;
+    _currentRevision = ++_revisionSeq;
     _safeNotify();
   }
 
@@ -2981,8 +3196,15 @@ class StudioController extends ChangeNotifier {
   Future<StudioProjectDocument> loadProjectJson(
     String jsonText, {
     String? fileName,
+    String? filePath,
+    String? projectId,
   }) async {
     final doc = StudioProjectDocument.fromJsonString(jsonText);
+
+    final normalizedPath =
+        (filePath != null && filePath.trim().isNotEmpty)
+            ? normalizeProjectPath(filePath)
+            : null;
 
     _debounceTimer?.cancel();
     _genNonce++;
@@ -2990,6 +3212,11 @@ class StudioController extends ChangeNotifier {
     _sourceImageBytes = null;
     _sourceSvgText = null;
     _sourceFileName = fileName;
+    _projectFilePath = normalizedPath;
+    _projectId = projectId ??
+        (normalizedPath != null
+            ? canonicalProjectPathKey(normalizedPath)
+            : 'proj_${++_projectIdSeq}');
     _isSvgSource = false;
     _sourceWidthPx = 0;
     _sourceHeightPx = 0;
@@ -3039,11 +3266,15 @@ class StudioController extends ChangeNotifier {
     _bezierDraftAnchors = const [];
     _isDraggingNode = false;
     _isDraggingOffset = false;
+    _isTranslatingObjects = false;
+    _translateDragOriginCenterHoopMm = null;
     _simulatorTimeline = SimulatorTimeline.empty;
     simulatorStitchNotifier.value = 0;
     _simulatorPlaying = false;
     _undoStack.clear();
     _redoStack.clear();
+    _currentRevision = 0;
+    _savedRevision = 0;
 
     _rebuildTransformedObjects();
     await _runGenerateStitchesNow();
@@ -3055,11 +3286,16 @@ class StudioController extends ChangeNotifier {
     final jsonText = serializeProjectJson();
     final bytes = Uint8List.fromList(utf8.encode(jsonText));
     final fileName = '${_designLabel.toLowerCase()}.ostitch';
-    return FilePicker.saveFile(
+    final saved = await FilePicker.saveFile(
       dialogTitle: dialogTitle ?? 'Save Project (.ostitch)',
       fileName: fileName,
       bytes: bytes,
     );
+    if (saved != null) {
+      final normalized = normalizeProjectPath(saved.toString());
+      markSaved(fileName: fileName, filePath: normalized);
+    }
+    return saved;
   }
 
   /// Opens a `.ostitch` JSON project file via `file_picker` and regenerates
@@ -3074,15 +3310,17 @@ class StudioController extends ChangeNotifier {
     final file = files.first;
     final bytes = await file.readAsBytes();
     final jsonText = utf8.decode(bytes);
-    return loadProjectJson(jsonText, fileName: file.name);
+    return loadProjectJson(jsonText, fileName: file.name, filePath: file.path);
   }
 
   void resetDocument() {
     _debounceTimer?.cancel();
     _genNonce++;
+    _projectId = 'proj_${++_projectIdSeq}';
     _sourceImageBytes = null;
     _sourceSvgText = null;
     _sourceFileName = null;
+    _projectFilePath = null;
     _isSvgSource = false;
     _sourceWidthPx = 0;
     _sourceHeightPx = 0;
@@ -3105,11 +3343,15 @@ class StudioController extends ChangeNotifier {
     _bezierDraftAnchors = const [];
     _groupCounter = 0;
     _isDraggingNode = false;
+    _isTranslatingObjects = false;
+    _translateDragOriginCenterHoopMm = null;
     _simulatorTimeline = SimulatorTimeline.empty;
     simulatorStitchNotifier.value = 0;
     _simulatorPlaying = false;
     _undoStack.clear();
     _redoStack.clear();
+    _currentRevision = 0;
+    _savedRevision = 0;
     _isBusy = false;
     _lastError = null;
     _safeNotify();

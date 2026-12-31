@@ -199,14 +199,20 @@ void main() {
         expect(find.byKey(const ValueKey('appearance_stroke_width_slider')), findsNothing);
 
         // Toggle Stroke ON -> defaults to #20 Black / 0.6 mm and reveals width slider.
-        await tester.tap(find.byKey(const ValueKey('appearance_stroke_toggle')));
+        final strokeToggle = find.byKey(const ValueKey('appearance_stroke_toggle'));
+        await tester.ensureVisible(strokeToggle);
+        await tester.pumpAndSettle();
+        await tester.tap(strokeToggle);
         await tester.pumpAndSettle();
         expect(ctrl.activeItems.first.strokeColorIndex, 20);
         expect(ctrl.activeItems.first.strokeWidthMm, closeTo(0.6, 1e-6));
         expect(find.byKey(const ValueKey('appearance_stroke_width_slider')), findsOneWidget);
 
         // Toggle Fill OFF -> fill-none, stroke-only!
-        await tester.tap(find.byKey(const ValueKey('appearance_fill_toggle')));
+        final fillToggle = find.byKey(const ValueKey('appearance_fill_toggle'));
+        await tester.ensureVisible(fillToggle);
+        await tester.pumpAndSettle();
+        await tester.tap(fillToggle);
         await tester.pumpAndSettle();
         expect(ctrl.activeItems.first.hasFill, isFalse);
         expect(find.text(s.appearanceNoneLabel), findsOneWidget);

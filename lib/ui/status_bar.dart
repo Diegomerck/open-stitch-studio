@@ -97,27 +97,32 @@ class StatusBar extends StatelessWidget {
                               ),
                               const SizedBox(width: 6),
                               if (widthMm > 0 || heightMm > 0)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: overflow
-                                        ? cs.errorContainer
-                                        : cs.primaryContainer,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    overflow
-                                        ? s.statusHoopOverflow
-                                        : s.statusHoopOk,
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
+                                Tooltip(
+                                  message: overflow
+                                      ? s.hoopStatusTooltipOverflow
+                                      : s.hoopStatusTooltipOk,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 1,
+                                    ),
+                                    decoration: BoxDecoration(
                                       color: overflow
-                                          ? cs.onErrorContainer
-                                          : cs.onPrimaryContainer,
+                                          ? cs.errorContainer
+                                          : cs.primaryContainer,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      overflow
+                                          ? s.statusHoopOverflow
+                                          : s.statusHoopOk,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        color: overflow
+                                            ? cs.onErrorContainer
+                                            : cs.onPrimaryContainer,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -164,22 +169,25 @@ class StatusBar extends StatelessWidget {
                                 ),
                               ),
                               _StatusDivider(color: cs.outlineVariant),
-                              Material(
-                                color: Colors.transparent,
-                                child: InkWell(
-                                  onTap: onOpenSettings,
-                                  borderRadius: BorderRadius.circular(4),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 5,
-                                      vertical: 2,
-                                    ),
-                                    child: Text(
-                                      '${s.machinePresetDisplayName(preset)} · ${preset.hoopWidthMm.toInt()}×${preset.hoopHeightMm.toInt()} mm',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w500,
-                                        color: cs.onSurfaceVariant,
+                              Tooltip(
+                                message: s.customizeMachineOption,
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    onTap: onOpenSettings,
+                                    borderRadius: BorderRadius.circular(4),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 2,
+                                      ),
+                                      child: Text(
+                                        '${s.machinePresetDisplayName(preset)} · ${preset.hoopWidthMm.toInt()}×${preset.hoopHeightMm.toInt()} mm',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w500,
+                                          color: cs.onSurfaceVariant,
+                                        ),
                                       ),
                                     ),
                                   ),

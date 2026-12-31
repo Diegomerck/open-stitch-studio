@@ -1688,54 +1688,74 @@ double objectTotalAreaMm2(StudioObject obj) {
 Bounds2D objectBounds(StudioObject obj) => computeObjectsBounds([obj]);
 
 /// Hit-tests visible objects at millimeter coordinate `(xMm, yMm)`.
-/// Prefers the smallest containing polygon; falls back to nearest boundary
-/// within [toleranceMm].
+/// When [preferredIds] is non-empty, checks those objects first (filled
+/// polygon containment before boundary distance) so dragging an already
+/// selected/duplicated shape always grabs it cleanly even when overlapping.
+/// Otherwise prefers the top-most / smallest containing polygon and falls back
+/// to nearest boundary within [toleranceMm].
 String? hitTestObjects(
   List<StudioObject> visibleObjects,
   double xMm,
   double yMm, {
   double toleranceMm = 1.5,
+  Set<String> preferredIds = const {},
 }) {
-  String? bestContainId;
-  var bestContainArea = double.infinity;
+  String? hitInList(List<StudioObject> objs) {
+    String? bestContainId;
+    var bestContainArea = double.infinity;
 
-  for (var i = visibleObjects.length - 1; i >= 0; i--) {
-    final obj = visibleObjects[i];
-    for (final poly in obj.polygons) {
-      if (polygonContainsPoint(poly, xMm, yMm)) {
-        final area = _polygonArea(poly);
-        if (area < bestContainArea) {
-          bestContainArea = area;
-          bestContainId = obj.id;
+    for (var i = objs.length - 1; i >= 0; i--) {
+      final obj = objs[i];
+      for (final poly in obj.polygons) {
+        if (polygonContainsPoint(poly, xMm, yMm)) {
+          final area = _polygonArea(poly);
+          // Strict `<` with reverse iteration keeps the later/top-most polygon
+          // when two polygons share equal area (e.g., freshly duplicated shapes).
+          if (area < bestContainArea) {
+            bestContainArea = area;
+            bestContainId = obj.id;
+          }
         }
       }
     }
-  }
-  if (bestContainId != null) return bestContainId;
+    if (bestContainId != null) return bestContainId;
 
-  String? nearestId;
-  var nearestDist = toleranceMm;
-  for (var i = visibleObjects.length - 1; i >= 0; i--) {
-    final obj = visibleObjects[i];
-    for (final poly in obj.polygons) {
-      final d = distanceToPolygonBoundary(poly, xMm, yMm);
-      if (d <= nearestDist) {
-        nearestDist = d;
-        nearestId = obj.id;
+    String? nearestId;
+    var nearestDist = toleranceMm;
+    for (var i = objs.length - 1; i >= 0; i--) {
+      final obj = objs[i];
+      for (final poly in obj.polygons) {
+        final d = distanceToPolygonBoundary(poly, xMm, yMm);
+        if (d < nearestDist || (nearestId == null && d <= nearestDist)) {
+          nearestDist = d;
+          nearestId = obj.id;
+        }
+      }
+      final sr = obj.satinRails;
+      if (sr != null) {
+        final dA = _distanceToRingBoundary(sr.railA, xMm, yMm);
+        final dB = _distanceToRingBoundary(sr.railB, xMm, yMm);
+        final d = math.min(dA, dB);
+        if (d < nearestDist || (nearestId == null && d <= nearestDist)) {
+          nearestDist = d;
+          nearestId = obj.id;
+        }
       }
     }
-    final sr = obj.satinRails;
-    if (sr != null) {
-      final dA = _distanceToRingBoundary(sr.railA, xMm, yMm);
-      final dB = _distanceToRingBoundary(sr.railB, xMm, yMm);
-      final d = math.min(dA, dB);
-      if (d <= nearestDist) {
-        nearestDist = d;
-        nearestId = obj.id;
-      }
+    return nearestId;
+  }
+
+  if (preferredIds.isNotEmpty) {
+    final preferred = visibleObjects
+        .where((o) => preferredIds.contains(o.id))
+        .toList(growable: false);
+    if (preferred.isNotEmpty) {
+      final preferredHit = hitInList(preferred);
+      if (preferredHit != null) return preferredHit;
     }
   }
-  return nearestId;
+
+  return hitInList(visibleObjects);
 }
 
 /// Returns IDs of visible objects whose bounding box center or full bounds lie

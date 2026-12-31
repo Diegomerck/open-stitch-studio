@@ -2,6 +2,9 @@ import 'dart:math' as math;
 
 import '../src/rust/model/geometry.dart';
 
+/// Sentinel value representing Grid Spacing `Off / Free` (`snapToGrid = false`).
+const double gridSpacingOffValue = 0.0;
+
 /// Supported millimeter grid spacings persisted in `AppSettingsController`.
 const List<double> supportedGridSpacingsMm = <double>[1.0, 2.0, 5.0, 10.0];
 
@@ -42,6 +45,7 @@ class SmartGuideLine {
     required this.startCrossHoopMm,
     required this.endCrossHoopMm,
     this.isHoopCenter = false,
+    this.isOrigin = false,
   });
 
   final bool isVertical;
@@ -49,6 +53,7 @@ class SmartGuideLine {
   final double startCrossHoopMm;
   final double endCrossHoopMm;
   final bool isHoopCenter;
+  final bool isOrigin;
 
   @override
   bool operator ==(Object other) =>
@@ -58,7 +63,8 @@ class SmartGuideLine {
           (other.coordHoopMm - coordHoopMm).abs() < 1e-6 &&
           (other.startCrossHoopMm - startCrossHoopMm).abs() < 1e-6 &&
           (other.endCrossHoopMm - endCrossHoopMm).abs() < 1e-6 &&
-          other.isHoopCenter == isHoopCenter);
+          other.isHoopCenter == isHoopCenter &&
+          other.isOrigin == isOrigin);
 
   @override
   int get hashCode => Object.hash(
@@ -67,6 +73,7 @@ class SmartGuideLine {
         (startCrossHoopMm * 1000).round(),
         (endCrossHoopMm * 1000).round(),
         isHoopCenter,
+        isOrigin,
       );
 }
 
@@ -184,6 +191,7 @@ SnapResult snapDesignPoint({
   required bool smartGuidesEnabled,
   required bool snapToGrid,
   required double gridSpacingMm,
+  Point2D? dragOriginCenterHoopMm,
   bool bypassSnap = false,
 }) {
   if (bypassSnap) {
@@ -267,6 +275,43 @@ SnapResult snapDesignPoint({
   }
 
   if (smartGuidesEnabled) {
+    // Drag-start origin center target so users can snap right back to where
+    // the object started before nudging.
+    if (dragOriginCenterHoopMm != null) {
+      final ox = dragOriginCenterHoopMm.x;
+      final oy = dragOriginCenterHoopMm.y;
+      final dx = ox - movingCx;
+      final adx = dx.abs();
+      if (adx <= tolMm && adx < bestAbsDx) {
+        bestAbsDx = adx;
+        bestDx = dx;
+        matchedX = true;
+        guideX = SmartGuideLine(
+          isVertical: true,
+          coordHoopMm: ox,
+          startCrossHoopMm: math.min(oy, movingBoundsHoopMm.minY),
+          endCrossHoopMm: math.max(oy, movingBoundsHoopMm.maxY),
+          isHoopCenter: false,
+          isOrigin: true,
+        );
+      }
+      final dy = oy - movingCy;
+      final ady = dy.abs();
+      if (ady <= tolMm && ady < bestAbsDy) {
+        bestAbsDy = ady;
+        bestDy = dy;
+        matchedY = true;
+        guideY = SmartGuideLine(
+          isVertical: false,
+          coordHoopMm: oy,
+          startCrossHoopMm: math.min(ox, movingBoundsHoopMm.minX),
+          endCrossHoopMm: math.max(ox, movingBoundsHoopMm.maxX),
+          isHoopCenter: false,
+          isOrigin: true,
+        );
+      }
+    }
+
     // Hoop center axes (X = 0, Y = 0).
     testX(0.0, startY: -halfHoopH, endY: halfHoopH, isHoopCenter: true);
     testY(0.0, startX: -halfHoopW, endX: halfHoopW, isHoopCenter: true);

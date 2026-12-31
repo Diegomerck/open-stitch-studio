@@ -159,6 +159,73 @@ void main() {
       expect(edgeSnap.guides.any((g) => g.isVertical && (g.coordHoopMm - 20.0).abs() < 1e-6), isTrue);
       expect(edgeSnap.guides.any((g) => !g.isVertical && (g.coordHoopMm - 5.0).abs() < 1e-6), isTrue);
     });
+
+    test('drag-start origin center snaps back within zoom-scaled tolerance and emits isOrigin guides', () {
+      // Object started centered at (15.0, -12.0). Dragged slightly to (15.8, -11.4).
+      final snapped = computeObjectTranslationSnap(
+        movingBoundsHoopMm: const Bounds2D(
+          minX: 5.8,
+          minY: -21.4,
+          maxX: 25.8,
+          maxY: -1.4,
+        ),
+        otherObjectBoundsHoopMm: const [],
+        hoopWidthMm: 100,
+        hoopHeightMm: 100,
+        pxPerMm: 5.0, // tol = 1.4 mm
+        smartGuidesEnabled: true,
+        snapToGrid: false,
+        gridSpacingMm: 5.0,
+        dragOriginCenterHoopMm: const Point2D(x: 15.0, y: -12.0),
+      );
+      expect(snapped.dxMm, closeTo(-0.8, 1e-6));
+      expect(snapped.dyMm, closeTo(-0.6, 1e-6));
+      expect(snapped.guides.length, 2);
+      expect(snapped.guides.every((g) => g.isOrigin), isTrue);
+
+      // Zoomed in tightly (30 px/mm -> tol = 0.233 mm): does not pull from 0.8 mm away.
+      final zoomed = computeObjectTranslationSnap(
+        movingBoundsHoopMm: const Bounds2D(
+          minX: 5.8,
+          minY: -21.4,
+          maxX: 25.8,
+          maxY: -1.4,
+        ),
+        otherObjectBoundsHoopMm: const [],
+        hoopWidthMm: 100,
+        hoopHeightMm: 100,
+        pxPerMm: 30.0,
+        smartGuidesEnabled: true,
+        snapToGrid: false,
+        gridSpacingMm: 5.0,
+        dragOriginCenterHoopMm: const Point2D(x: 15.0, y: -12.0),
+      );
+      expect(zoomed.dxMm, 0.0);
+      expect(zoomed.dyMm, 0.0);
+      expect(zoomed.guides, isEmpty);
+
+      // Bypass (Alt) skips origin snap too.
+      final bypassed = computeObjectTranslationSnap(
+        movingBoundsHoopMm: const Bounds2D(
+          minX: 5.8,
+          minY: -21.4,
+          maxX: 25.8,
+          maxY: -1.4,
+        ),
+        otherObjectBoundsHoopMm: const [],
+        hoopWidthMm: 100,
+        hoopHeightMm: 100,
+        pxPerMm: 5.0,
+        smartGuidesEnabled: true,
+        snapToGrid: false,
+        gridSpacingMm: 5.0,
+        dragOriginCenterHoopMm: const Point2D(x: 15.0, y: -12.0),
+        bypassSnap: true,
+      );
+      expect(bypassed.dxMm, 0.0);
+      expect(bypassed.dyMm, 0.0);
+      expect(bypassed.guides, isEmpty);
+    });
   });
 
   test('AppSettingsController persists snap toggles and grid spacing', () async {

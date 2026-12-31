@@ -40,6 +40,7 @@ Future<BrotherThreadColor?> showBrotherColorPickerDialog(
                     ),
                   ),
                   IconButton(
+                    tooltip: s.closeButton,
                     icon: const Icon(Icons.close_rounded, size: 18),
                     onPressed: () => Navigator.of(ctx).pop(),
                     visualDensity: VisualDensity.compact,
@@ -482,10 +483,13 @@ class _SequenceRow extends StatelessWidget {
                                 ),
                               ] else if (item.locked) ...[
                                 const SizedBox(width: 4),
-                                Icon(
-                                  Icons.lock_outline_rounded,
-                                  size: 11,
-                                  color: cs.onSurfaceVariant,
+                                Tooltip(
+                                  message: strings.objectLocked,
+                                  child: Icon(
+                                    Icons.lock_outline_rounded,
+                                    size: 11,
+                                    color: cs.onSurfaceVariant,
+                                  ),
                                 ),
                               ],
                             ],

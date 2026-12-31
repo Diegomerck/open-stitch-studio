@@ -1007,7 +1007,7 @@ class AppStrings {
   String get shortcutsCatNodeEdit =>
       isEs ? 'Edición de nodos' : 'Node Edit';
 
-  String get aboutVersionLabel => 'v0.8.0';
+  String get aboutVersionLabel => 'v0.8.5';
   String get aboutSubtitle => isEs
       ? 'Estudio de diseño vectorial y digitalizado de bordado 100 % offline.'
       : '100% offline vector design and embroidery digitizing studio.';
@@ -1061,4 +1061,239 @@ class AppStrings {
   String get appearanceNonDestructiveNote => isEs
       ? 'El estilo de trazo/relleno es solo vectorial y se conserva en .SVG/.ostitch sin alterar las puntadas.'
       : 'Stroke/fill styling is vector-only and preserved in .SVG/.ostitch without altering stitches.';
+
+  // =========================================================================
+  // Phase 8.5 (v0.8.5): Menu Tooltips, Responsive Controls, Tabs & Auto-Save
+  // =========================================================================
+
+  // Desktop Menu Bar item tooltips
+  String get menuNewProjectTooltip => isEs
+      ? 'Abre un proyecto nuevo en una pestaña limpia sin cerrar tu trabajo actual (Ctrl+N).'
+      : 'Opens a new project in a fresh tab without closing your current work (Ctrl+N).';
+  String get menuSaveProjectAsTooltip => isEs
+      ? 'Guarda una copia del proyecto actual en otro archivo .ostitch (Ctrl+Shift+S).'
+      : 'Saves a copy of the current project to a new .ostitch file (Ctrl+Shift+S).';
+  String get exportFormatPesTooltip => isEs
+      ? 'Exporta el plan de puntadas para máquinas Brother (#PES0001).'
+      : 'Exports the stitch plan for Brother embroidery machines (#PES0001).';
+  String get exportFormatDstTooltip => isEs
+      ? 'Exporta el plan de puntadas en formato industrial Tajima .DST.'
+      : 'Exports the stitch plan in industrial Tajima .DST format.';
+  String get exportFormatJefTooltip => isEs
+      ? 'Exporta el plan de puntadas para máquinas Janome .JEF.'
+      : 'Exports the stitch plan for Janome .JEF machines.';
+  String get exportFormatSvgTooltip => isEs
+      ? 'Exporta las capas vectoriales con su relleno y trazo actuales en formato .SVG.'
+      : 'Exports vector layers with current fill and stroke styling as .SVG.';
+  String get menuSettingsTooltip => isEs
+      ? 'Abre preferencias de idioma, tema, máquina/bastidor y autoguardado.'
+      : 'Opens language, theme, machine/hoop, and auto-save preferences.';
+  String get menuExitTooltip => isEs
+      ? 'Cierra Open Stitch Studio (pide confirmar si hay cambios sin guardar).'
+      : 'Closes Open Stitch Studio (prompts if there are unsaved changes).';
+
+  String get menuDuplicateTooltip => isEs
+      ? 'Duplica los objetos seleccionados con un desplazamiento de +3 mm (Ctrl+D).'
+      : 'Duplicates selected objects offset by +3 mm inside the hoop (Ctrl+D).';
+  String get menuSelectAllTooltip => isEs
+      ? 'Selecciona todos los objetos activos del diseño (Ctrl+A).'
+      : 'Selects all active objects in the design (Ctrl+A).';
+  String get menuDeleteTooltip => isEs
+      ? 'Excluye los objetos seleccionados del diseño (puedes restaurarlos luego).'
+      : 'Excludes selected objects from the design (can be restored later).';
+  String get menuClearSelectionTooltip => isEs
+      ? 'Deselecciona todos los objetos y cancela el trazo activo (Esc).'
+      : 'Clears the active selection and cancels any active draft (Esc).';
+
+  String get menuZoomInTooltip => isEs
+      ? 'Acerca la vista del lienzo (Ctrl++).'
+      : 'Zooms in on the canvas viewport (Ctrl++).';
+  String get menuZoomOutTooltip => isEs
+      ? 'Aleja la vista del lienzo (Ctrl+-).'
+      : 'Zooms out of the canvas viewport (Ctrl+-).';
+  String get menuToggleGridTooltip => isEs
+      ? 'Muestra u oculta la cuadrícula milimétrica de referencia en el lienzo.'
+      : 'Shows or hides the reference millimeter grid on the canvas.';
+  String get menuToggleRulersTooltip => isEs
+      ? 'Muestra u oculta las reglas milimétricas superior e izquierda.'
+      : 'Shows or hides the top and left millimeter rulers.';
+  String get menuToggleNeedleDropsTooltip => isEs
+      ? 'Muestra los puntos exactos donde entra la aguja en la tela.'
+      : 'Displays exact needle entry points along every stitch.';
+  String get menuToggleJumpsTooltip => isEs
+      ? 'Muestra saltos (cian) y cortes de hilo (magenta) de alto contraste sobre las puntadas.'
+      : 'Displays high-contrast jumps (cyan) and trims (magenta) over stitches.';
+  String get menuSmartGuidesTooltip => isEs
+      ? 'Muestra guías automáticas al alinear con otros objetos o el centro del bastidor.'
+      : 'Shows alignment guides when snapping to other objects or hoop center.';
+  String get hoopToggleTooltip => isEs
+      ? 'Muestra u oculta el contorno y dimensiones del bastidor de bordado.'
+      : 'Shows or hides the embroidery hoop outline and dimensions.';
+  String fabricToggleTooltip(bool isLight) => isEs
+      ? (isLight
+          ? 'Cambiar fondo del bastidor a Estudio oscuro.'
+          : 'Cambiar fondo del bastidor a Tela clara.')
+      : (isLight
+          ? 'Switch hoop background to Dark Studio.'
+          : 'Switch hoop background to Light Fabric.');
+
+  String get menuGroupTooltip => isEs
+      ? 'Agrupa 2 o más objetos seleccionados para moverlos o seleccionarlos juntos (Ctrl+G).'
+      : 'Groups 2 or more selected objects together (Ctrl+G).';
+  String get menuUngroupTooltip => isEs
+      ? 'Separa los grupos seleccionados en objetos individuales (Ctrl+Shift+G).'
+      : 'Splits selected groups back into individual objects (Ctrl+Shift+G).';
+  String get menuSimplifyPathTooltip => isEs
+      ? 'Reduce nodos innecesarios manteniendo la silueta del trazado.'
+      : 'Reduces unnecessary nodes while preserving the path silhouette.';
+
+  String get menuSequencePanelTooltip => isEs
+      ? 'Muestra u oculta el panel de secuencia y capas.'
+      : 'Shows or hides the sequence and layers panel.';
+  String get menuPropertiesPanelTooltip => isEs
+      ? 'Muestra u oculta el inspector de propiedades.'
+      : 'Shows or hides the properties inspector panel.';
+  String get menuResetLayoutTooltip => isEs
+      ? 'Restaura ambos paneles laterales y centra el bastidor.'
+      : 'Restores both right-hand panels and fits the hoop to view.';
+
+  String get menuKeyboardShortcutsTooltip => isEs
+      ? 'Consulta la lista completa de atajos de teclado.'
+      : 'View the full list of keyboard shortcuts.';
+  String get menuAboutTooltip => isEs
+      ? 'Muestra la versión de Open Stitch Studio y el estado del motor Rust.'
+      : 'Displays the Open Stitch Studio version and Rust core status.';
+
+  // Canvas HUD tooltips
+  String get decreaseSidesTooltip =>
+      isEs ? 'Reducir lados' : 'Decrease sides';
+  String get increaseSidesTooltip =>
+      isEs ? 'Aumentar lados' : 'Increase sides';
+  String get decreaseInnerRatioTooltip =>
+      isEs ? 'Reducir radio interior' : 'Decrease inner ratio';
+  String get increaseInnerRatioTooltip =>
+      isEs ? 'Aumentar radio interior' : 'Increase inner ratio';
+  String get hoopStatusTooltipOk => isEs
+      ? 'El diseño cabe dentro del área del bastidor seleccionado.'
+      : 'Design fits within the selected embroidery hoop bounds.';
+  String get hoopStatusTooltipOverflow => isEs
+      ? 'El diseño sobrepasa los bordes del bastidor; redúcelo o cambia de máquina.'
+      : 'Design exceeds the selected hoop bounds; scale down or pick a larger hoop.';
+
+  // Project Tabs & Unsaved Changes Confirmation
+  String untitledProjectTab(int n) =>
+      isEs ? 'Sin título $n' : 'Untitled $n';
+  String get newTabTooltip => isEs
+      ? 'Nuevo proyecto en pestaña (Ctrl+N)'
+      : 'New project tab (Ctrl+N)';
+  String get closeTabTooltip => isEs
+      ? 'Cerrar pestaña (Ctrl+W)'
+      : 'Close tab (Ctrl+W)';
+  String get unsavedChangesTitle =>
+      isEs ? 'Cambios sin guardar' : 'Unsaved Changes';
+  String unsavedCloseTabBody(String name) => isEs
+      ? '¿Deseas guardar los cambios de "$name" antes de cerrar esta pestaña?'
+      : 'Do you want to save changes to "$name" before closing this tab?';
+  String unsavedReplaceProjectBody(String name) => isEs
+      ? '"$name" tiene cambios sin guardar. ¿Deseas guardarlos antes de reemplazar el diseño?'
+      : '"$name" has unsaved changes. Save them before replacing the design?';
+  String unsavedExitAppBody(int dirtyCount, String? singleName) => isEs
+      ? (dirtyCount == 1 && singleName != null
+          ? '"$singleName" tiene cambios sin guardar. ¿Deseas guardarlos antes de salir?'
+          : 'Hay $dirtyCount pestañas con cambios sin guardar. ¿Deseas guardarlas antes de salir?')
+      : (dirtyCount == 1 && singleName != null
+          ? '"$singleName" has unsaved changes. Save before exiting?'
+          : 'There are $dirtyCount tabs with unsaved changes. Save them before exiting?');
+  String get actionSave => isEs ? 'Guardar' : 'Save';
+  String get actionDontSave => isEs ? 'No guardar' : "Don't Save";
+  String get actionCancel => isEs ? 'Cancelar' : 'Cancel';
+
+  // Auto-Save & Crash Recovery
+  String get autoSaveTitle =>
+      isEs ? 'Autoguardado y recuperación' : 'Auto-Save & Recovery';
+  String get autoSaveSubtitle => isEs
+      ? 'Guarda copias silenciosas en segundo plano para recuperar pestañas con cambios si la app se cierra inesperadamente.'
+      : 'Silently saves background recovery snapshots so dirty tabs can be restored after an unexpected exit.';
+  String get autoSaveEnabledLabel => isEs
+      ? 'Activar autoguardado en segundo plano'
+      : 'Enable background auto-save';
+  String get autoSaveIntervalLabel =>
+      isEs ? 'Intervalo de autoguardado' : 'Auto-save interval';
+  String autoSaveMinutesOption(int min) => '$min min';
+  String get recoveryDialogTitle => isEs
+      ? 'Recuperar proyectos no guardados'
+      : 'Recover Unsaved Projects';
+  String recoveryDialogBody(int count) => isEs
+      ? (count == 1
+          ? 'Se encontró 1 proyecto autoguardado de una sesión anterior cerrada inesperadamente. ¿Deseas restaurarlo?'
+          : 'Se encontraron $count proyectos autoguardados de una sesión anterior cerrada inesperadamente. ¿Deseas restaurarlos?')
+      : (count == 1
+          ? 'Found 1 auto-saved project from a previous session that closed unexpectedly. Would you like to restore it?'
+          : 'Found $count auto-saved projects from a previous session that closed unexpectedly. Would you like to restore them?');
+  String get recoveryRestoreAction => isEs ? 'Restaurar' : 'Restore';
+  String get recoveryDiscardAction => isEs ? 'Descartar' : 'Discard';
+  String recoveryRestoredMessage(int count) => isEs
+      ? (count == 1
+          ? 'Se restauró 1 proyecto desde la copia de recuperación.'
+          : 'Se restauraron $count proyectos desde la copia de recuperación.')
+      : (count == 1
+          ? 'Restored 1 project from recovery snapshot.'
+          : 'Restored $count projects from recovery snapshots.');
+
+  // Grid Spacing Off / Free
+  String get gridSpacingOffShort => isEs ? 'Libre' : 'Off';
+  String get gridSpacingOffMenuLabel =>
+      isEs ? 'Libre (sin ajuste)' : 'Off (Free)';
+  String get gridSpacingOffTooltip => isEs
+      ? 'Ajuste a cuadrícula desactivado (colocación libre submilimétrica).'
+      : 'Grid snap off (free sub-millimeter placement).';
+
+  // File → Open Recent
+  String get menuOpenRecent => isEs ? 'Abrir reciente' : 'Open Recent';
+  String get menuNoRecentProjects =>
+      isEs ? 'Sin proyectos recientes' : 'No recent projects';
+  String get menuClearRecent => isEs ? 'Limpiar recientes' : 'Clear Recent';
+  String get menuClearRecentTooltip => isEs
+      ? 'Elimina todos los elementos del historial de proyectos recientes.'
+      : 'Clears all entries from the recent projects list.';
+  String get recentAutoSaveBadge => isEs ? 'Autoguardado' : 'Auto-Save';
+  String recentFileNotFound(String name) => isEs
+      ? 'No se encontró el proyecto "$name" en disco.'
+      : 'Could not find project "$name" on disk.';
+  String recentSnapshotRestored(String name) => isEs
+      ? 'Copia autoguardada restaurada: $name'
+      : 'Restored auto-save snapshot: $name';
+
+  // Expanded Auto-Save & Recovery Settings
+  String get autoSaveMaxPerProjectLabel => isEs
+      ? 'Máx. autoguardados por proyecto'
+      : 'Max auto-saves per project';
+  String get autoSaveFolderLabel =>
+      isEs ? 'Carpeta de autoguardado' : 'Auto-save folder location';
+  String get autoSaveFolderDefaultBadge =>
+      isEs ? 'Predeterminada' : 'Default';
+  String get autoSaveFolderCustomBadge =>
+      isEs ? 'Personalizada' : 'Custom';
+  String get autoSaveChangeFolderAction =>
+      isEs ? 'Cambiar carpeta...' : 'Change Folder...';
+  String get autoSaveResetFolderAction =>
+      isEs ? 'Restablecer' : 'Reset to Default';
+  String get autoSaveOpenFolderAction =>
+      isEs ? 'Abrir carpeta' : 'Open Folder';
+  String get autoSavePickFolderTitle => isEs
+      ? 'Seleccionar carpeta de autoguardado'
+      : 'Select Auto-Save Folder';
+  String get autoSaveHistoryTitle =>
+      isEs ? 'Historial de autoguardados' : 'Auto-Save History';
+  String get autoSaveHistoryEmpty => isEs
+      ? 'Aún no hay copias de autoguardado almacenadas.'
+      : 'No auto-save snapshots stored yet.';
+  String get autoSaveRestoreTooltip => isEs
+      ? 'Abrir / Restaurar copia en una pestaña'
+      : 'Open / Restore snapshot in a tab';
+  String get autoSaveDeleteTooltip => isEs
+      ? 'Eliminar esta copia autoguardada'
+      : 'Delete this auto-save snapshot';
+  String get autoSaveRefreshTooltip =>
+      isEs ? 'Actualizar lista' : 'Refresh list';
 }

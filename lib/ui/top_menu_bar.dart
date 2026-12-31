@@ -8,7 +8,10 @@ import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
 import 'app_settings.dart';
 
-/// Persistent 48 px Top Menu / Mode Bar for the docked studio workspace.
+/// Persistent responsive Top Menu / Mode Bar for the docked studio workspace.
+/// Uses a single horizontal row on wide viewports and wraps cleanly into
+/// multiple visible rows on narrower desktop/tablet widths (`1024×680`,
+/// `900×650`, `768×1024`) so every action and toggle remains visible.
 class TopMenuBar extends StatelessWidget {
   const TopMenuBar({
     super.key,
@@ -42,22 +45,24 @@ class TopMenuBar extends StatelessWidget {
     return Material(
       color: cs.surface,
       child: Container(
-        height: 48,
+        key: const ValueKey('top_menu_bar_container'),
+        constraints: const BoxConstraints(minHeight: 44),
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: cs.outlineVariant)),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final maxW = constraints.maxWidth;
             final showBrandTitle = maxW >= 1560;
             final showSimulatorLabel = maxW >= 960;
-            final presetMaxWidth = maxW < 1160 ? 128.0 : 210.0;
+            final presetMaxWidth = maxW < 840
+                ? 110.0
+                : (maxW < 1160 ? 136.0 : 210.0);
 
-            final leftAndCenter = Row(
+            final brandAndModeCluster = Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                // Brand
                 Tooltip(
                   message: s.studioTitle,
                   child: Icon(
@@ -78,20 +83,17 @@ class TopMenuBar extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(width: 6),
-                _BarDivider(color: cs.outlineVariant),
-                const SizedBox(width: 6),
-
-                // Dual-Mode Workspace Switcher: Vector | Stitch
                 _WorkspaceModeToggle(
                   mode: controller.workspaceMode,
                   strings: s,
                   onChanged: controller.setWorkspaceMode,
                 ),
-                const SizedBox(width: 6),
-                _BarDivider(color: cs.outlineVariant),
-                const SizedBox(width: 4),
+              ],
+            );
 
-                // Core File & Edit actions (always visible without scrolling)
+            final fileEditCluster = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 IconButton(
                   tooltip: s.undoTooltip,
                   onPressed: controller.canUndo ? controller.undo : null,
@@ -180,11 +182,12 @@ class TopMenuBar extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                _BarDivider(color: cs.outlineVariant),
-                const SizedBox(width: 8),
+              ],
+            );
 
-                // Canvas view mode toggles
+            final viewCluster = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 if (controller.isBusy) ...[
                   const SizedBox(
                     width: 14,
@@ -197,8 +200,7 @@ class TopMenuBar extends StatelessWidget {
                   icon: controller.lightFabric
                       ? Icons.wb_sunny_outlined
                       : Icons.nightlight_outlined,
-                  tooltip:
-                      controller.lightFabric ? s.lightFabric : s.darkStudio,
+                  tooltip: s.fabricToggleTooltip(controller.lightFabric),
                   selected: controller.lightFabric,
                   onTap: controller.toggleLightFabric,
                 ),
@@ -220,21 +222,33 @@ class TopMenuBar extends StatelessWidget {
                 const SizedBox(width: 3),
                 _ToggleIconPill(
                   icon: Icons.grain_rounded,
-                  tooltip: s.drops,
+                  tooltip: s.menuToggleNeedleDropsTooltip,
                   selected: controller.showNeedleDrops,
                   onTap: controller.toggleNeedleDrops,
                 ),
                 const SizedBox(width: 3),
                 _ToggleIconPill(
                   icon: Icons.content_cut_rounded,
-                  tooltip: s.jumps,
+                  tooltip: s.menuToggleJumpsTooltip,
                   selected: controller.showJumps,
                   onTap: controller.toggleJumps,
                 ),
                 const SizedBox(width: 3),
                 _ToggleIconPill(
+                  icon: Icons.crop_square_rounded,
+                  tooltip: s.hoopToggleTooltip,
+                  selected: controller.showHoop,
+                  onTap: controller.toggleHoop,
+                ),
+              ],
+            );
+
+            final gridSnapCluster = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _ToggleIconPill(
                   icon: Icons.grid_4x4_rounded,
-                  tooltip: s.grid,
+                  tooltip: s.menuToggleGridTooltip,
                   selected: controller.showGrid,
                   onTap: controller.toggleGrid,
                 ),
@@ -264,23 +278,63 @@ class TopMenuBar extends StatelessWidget {
                 ),
                 const SizedBox(width: 3),
                 PopupMenuButton<double>(
-                  tooltip: s.gridSpacingTooltip(controller.gridSpacingMm),
+                  key: const ValueKey('top_grid_spacing_button'),
+                  tooltip: controller.snapToGrid
+                      ? s.gridSpacingTooltip(controller.gridSpacingMm)
+                      : s.gridSpacingOffTooltip,
                   onSelected: (mm) {
-                    settings.setGridSpacingMm(mm);
-                    controller.setGridSpacingMm(mm);
+                    if (mm <= 0) {
+                      settings.setSnapToGrid(false);
+                      controller.setSnapToGrid(false);
+                    } else {
+                      settings.setGridSpacingMm(mm);
+                      settings.setSnapToGrid(true);
+                      controller.setGridSpacingMm(mm);
+                      controller.setSnapToGrid(true);
+                    }
                   },
                   itemBuilder: (context) => [
+                    PopupMenuItem<double>(
+                      key: const ValueKey('top_grid_spacing_off'),
+                      value: gridSpacingOffValue,
+                      child: Row(
+                        children: [
+                          Icon(
+                            !controller.snapToGrid
+                                ? Icons.check_circle_rounded
+                                : Icons.circle_outlined,
+                            size: 15,
+                            color: !controller.snapToGrid
+                                ? cs.primary
+                                : cs.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              s.gridSpacingOffMenuLabel,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuDivider(),
                     for (final mm in supportedGridSpacingsMm)
                       PopupMenuItem<double>(
+                        key: ValueKey('top_grid_spacing_${mm.toInt()}'),
                         value: mm,
                         child: Row(
                           children: [
                             Icon(
-                              (controller.gridSpacingMm - mm).abs() < 1e-4
+                              controller.snapToGrid &&
+                                      (controller.gridSpacingMm - mm).abs() <
+                                          1e-4
                                   ? Icons.check_circle_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: (controller.gridSpacingMm - mm).abs() < 1e-4
+                              color: controller.snapToGrid &&
+                                      (controller.gridSpacingMm - mm).abs() <
+                                          1e-4
                                   ? cs.primary
                                   : cs.onSurfaceVariant,
                             ),
@@ -291,35 +345,37 @@ class TopMenuBar extends StatelessWidget {
                       ),
                   ],
                   child: Container(
+                    key: const ValueKey('top_grid_spacing_pill'),
                     height: 30,
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                     decoration: BoxDecoration(
                       color: cs.surfaceContainer,
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: cs.outlineVariant),
+                      border: Border.all(
+                        color: controller.snapToGrid
+                            ? cs.primary
+                            : cs.outlineVariant,
+                      ),
                     ),
                     alignment: Alignment.center,
                     child: Text(
-                      '${controller.gridSpacingMm.toInt()}mm',
+                      controller.snapToGrid
+                          ? '${controller.gridSpacingMm.toInt()}mm'
+                          : s.gridSpacingOffShort,
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
-                        color: cs.onSurface,
+                        color: controller.snapToGrid
+                            ? cs.primary
+                            : cs.onSurfaceVariant,
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 3),
-                _ToggleIconPill(
-                  icon: Icons.crop_square_rounded,
-                  tooltip: s.hoop,
-                  selected: controller.showHoop,
-                  onTap: controller.toggleHoop,
-                ),
               ],
             );
 
-            final rightGroup = Row(
+            final exportSimCluster = Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 _ExportFormatMenuButton(
@@ -337,7 +393,12 @@ class TopMenuBar extends StatelessWidget {
                   selected: controller.simulatorVisible,
                   onTap: controller.toggleSimulator,
                 ),
-                const SizedBox(width: 6),
+              ],
+            );
+
+            final appCluster = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 _MachinePresetMenuButton(
                   preset: preset,
                   strings: s,
@@ -416,46 +477,27 @@ class TopMenuBar extends StatelessWidget {
               ],
             );
 
-            if (maxW < 820) {
-              return SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minWidth: maxW > 16 ? maxW - 16 : 0,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      leftAndCenter,
-                      const SizedBox(width: 6),
-                      _BarDivider(color: cs.outlineVariant),
-                      const SizedBox(width: 6),
-                      rightGroup,
-                    ],
-                  ),
-                ),
-              );
-            }
-
-            return Row(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: leftAndCenter,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                _BarDivider(color: cs.outlineVariant),
-                const SizedBox(width: 6),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: maxW * 0.56),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: rightGroup,
-                  ),
-                ),
-              ],
+            // Wrap gracefully lays out on 1 single row when all clusters fit
+            // (wide desktop monitors) and expands cleanly into multiple
+            // visible rows on 1400/1280/1024/900/768 widths with zero overflow
+            // or hidden horizontal scrolling.
+            return SizedBox(
+              width: maxW,
+              child: Wrap(
+                key: const ValueKey('top_menu_bar_wrap'),
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.start,
+                children: [
+                  brandAndModeCluster,
+                  fileEditCluster,
+                  viewCluster,
+                  gridSnapCluster,
+                  exportSimCluster,
+                  appCluster,
+                ],
+              ),
             );
           },
         ),
@@ -554,16 +596,6 @@ class _WorkspaceModeToggle extends StatelessWidget {
         ],
       ),
     );
-  }
-}
-
-class _BarDivider extends StatelessWidget {
-  const _BarDivider({required this.color});
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(width: 1, height: 22, color: color);
   }
 }
 

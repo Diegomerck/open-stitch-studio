@@ -1536,12 +1536,20 @@ void main() {
         expect(find.byTooltip(s.languageToggleTooltip), findsOneWidget);
 
         // Vector group / ungroup / align / flip with Undo/Redo.
+        // Imported sample emblem is auto-grouped as 'G1' by default.
+        expect(studioCtrl.activeItems.every((i) => i.groupId == 'G1'), isTrue);
         final ids = studioCtrl.activeItems.map((i) => i.id).toSet();
         studioCtrl.selectObjects(ids);
         await tester.pumpAndSettle();
+        expect(studioCtrl.canUngroupSelection, isTrue);
+
+        await tester.tap(find.text(s.ungroupSelectedAction));
+        await tester.pumpAndSettle();
+        expect(studioCtrl.activeItems.every((i) => i.groupId == null), isTrue);
+
         await tester.tap(find.text(s.groupSelectedAction));
         await tester.pumpAndSettle();
-        expect(studioCtrl.activeItems.every((i) => i.groupId == 'G1'), isTrue);
+        expect(studioCtrl.activeItems.every((i) => i.groupId == 'G2'), isTrue);
         expect(studioCtrl.canUngroupSelection, isTrue);
 
         await tester.tap(find.text(s.ungroupSelectedAction));

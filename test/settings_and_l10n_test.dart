@@ -300,9 +300,12 @@ void main() {
 
         expect(find.text('OBJETOS SELECCIONADOS'), findsOneWidget);
         expect(find.text('2 elementos seleccionados'), findsOneWidget);
-        expect(find.text('Eliminar 2 seleccionados'), findsOneWidget);
+        final deleteBatchBtn = find.text('Eliminar 2 seleccionados');
+        expect(deleteBatchBtn, findsOneWidget);
 
-        await tester.tap(find.text('Eliminar 2 seleccionados'));
+        await tester.ensureVisible(deleteBatchBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(deleteBatchBtn);
         await tester.pumpAndSettle();
         expect(find.text('2 elementos excluidos'), findsOneWidget);
 

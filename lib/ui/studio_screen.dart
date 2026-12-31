@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:ui';
 
 import 'package:file_picker/file_picker.dart';
 // ignore: deprecated_member_use
@@ -7,6 +9,9 @@ import 'package:flutter/services.dart';
 
 import '../models/machine_preset.dart';
 import '../src/rust/geom/boolean.dart';
+import '../studio/autosave_recovery.dart';
+import '../studio/project_tab_manager.dart';
+import '../studio/recent_projects.dart';
 import '../studio/startup_file_loader.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_engine.dart';
@@ -14,6 +19,7 @@ import '../studio/studio_models.dart';
 import 'app_settings.dart';
 import 'desktop_menu_bar.dart';
 import 'inspector_panel.dart';
+import 'project_tab_bar.dart';
 import 'sequence_panel.dart';
 import 'settings_screen.dart';
 import 'simulator_bar.dart';
@@ -21,6 +27,8 @@ import 'status_bar.dart';
 import 'studio_canvas.dart';
 import 'tool_rail.dart';
 import 'top_menu_bar.dart';
+
+enum _UnsavedChoice { save, dontSave, cancel }
 
 /// Persistent docked Wilcom/Inkscape-style Flutter Studio workspace wired
 /// directly to `open_stitch_core` via [StudioEngine].
@@ -32,6 +40,8 @@ class StudioScreen extends StatefulWidget {
     this.initialProjectPath,
     this.startupFileReader,
     this.onExit,
+    this.recoveryStore,
+    this.autoSaveIntervalOverride,
   });
 
   /// Optional engine override for tests (defaults to [RustStudioEngine]).
@@ -49,37 +59,65 @@ class StudioScreen extends StatefulWidget {
   /// Optional exit callback (defaults to [SystemNavigator.pop]).
   final VoidCallback? onExit;
 
+  /// Optional recovery store override for testing auto-save & crash recovery.
+  final RecoveryStore? recoveryStore;
+
+  /// Optional auto-save timer interval override for testing.
+  final Duration? autoSaveIntervalOverride;
+
   @override
   State<StudioScreen> createState() => _StudioScreenState();
 }
 
 class _StudioScreenState extends State<StudioScreen> {
-  late final StudioController _controller;
-  late final bool _ownsController;
-  final StudioCanvasController _canvasController = StudioCanvasController();
+  late final ProjectTabManager _tabManager;
+  late final RecoveryStore _recoveryStore;
+  AppLifecycleListener? _lifecycleListener;
   final FocusNode _shortcutFocusNode =
       FocusNode(debugLabel: 'StudioKeyboardShortcuts');
+
+  Timer? _autoSaveTimer;
+  Duration? _activeAutoSaveInterval;
+  bool _autoSaveWasEnabled = true;
+  bool _autoSaveInFlight = false;
+  bool _recoveryPromptShown = false;
+  String? _lastWindowTitle;
+  AppSettingsController? _boundSettings;
+  final Map<String, int> _lastAutoSavedRevisionByTabId = {};
 
   double _sequenceFraction = 0.42;
   bool _showSequencePanel = true;
   bool _showPropertiesPanel = true;
   String? _lastShownError;
 
+  StudioController get _controller => _tabManager.activeTab.controller;
+  StudioCanvasController get _canvasController =>
+      _tabManager.activeTab.canvasController;
+
   @override
   void initState() {
     super.initState();
-    _ownsController = widget.controller == null;
-    _controller = widget.controller ?? StudioController(engine: widget.engine);
-    _controller.addListener(_onControllerChanged);
+    _recoveryStore = widget.recoveryStore ?? createDefaultRecoveryStore();
+    _tabManager = ProjectTabManager(
+      engine: widget.engine,
+      initialController: widget.controller,
+    );
+    _tabManager.addListener(_onTabManagerChanged);
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: _handleAppExitRequested,
+      onStateChange: _handleAppLifecycleState,
+    );
 
-    final startupPath = widget.initialProjectPath;
-    if (startupPath != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _loadStartupProject(startupPath);
-        }
-      });
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final startupPath = widget.initialProjectPath;
+      if (startupPath != null) {
+        await _loadStartupProject(startupPath);
+      }
+      if (mounted) {
+        await _checkPendingRecovery();
+      }
+    });
   }
 
   Future<void> _loadStartupProject(String rawPath) async {
@@ -97,6 +135,7 @@ class _StudioScreenState extends State<StudioScreen> {
       final doc = await _controller.loadProjectJson(
         jsonText,
         fileName: basename,
+        filePath: cleanPath,
       );
       if (!mounted) return;
       if (doc.machinePresetId == MachinePresets.customId &&
@@ -109,6 +148,16 @@ class _StudioScreenState extends State<StudioScreen> {
       } else {
         await settings.setMachinePresetId(doc.machinePresetId);
       }
+      await settings.recordRecentProject(
+        RecentProjectEntry(
+          projectKey: _controller.projectId,
+          title: basename,
+          fileName: basename,
+          filePath: _controller.projectFilePath,
+          updatedAtIso: DateTime.now().toUtc().toIso8601String(),
+          isAutoSave: false,
+        ),
+      );
       _showSnack(s.openedProjectMessage(basename));
     } on StartupFileNotFoundException {
       if (!mounted) return;
@@ -135,24 +184,217 @@ class _StudioScreenState extends State<StudioScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final settings = AppSettingsScope.of(context);
-    _controller.updateMachinePreset(settings.machinePreset);
-    _controller.setSnapToGrid(settings.snapToGrid);
-    _controller.setSnapToPoints(settings.snapToPoints);
-    _controller.setGridSpacingMm(settings.gridSpacingMm);
+    if (!identical(_boundSettings, settings)) {
+      _boundSettings?.removeListener(_onSettingsChanged);
+      _boundSettings = settings;
+      _boundSettings!.addListener(_onSettingsChanged);
+    }
+    _tabManager.syncSettings(
+      preset: settings.machinePreset,
+      snapToGrid: settings.snapToGrid,
+      snapToPoints: settings.snapToPoints,
+      gridSpacingMm: settings.gridSpacingMm,
+    );
+    _recoveryStore.setCustomDirectoryPath(settings.customAutoSaveDir);
+    _reconfigureAutoSaveTimer(settings);
+    _syncWindowTitle();
+  }
+
+  void _onSettingsChanged() {
+    final settings = _boundSettings;
+    if (settings == null || !mounted) return;
+    _tabManager.syncSettings(
+      preset: settings.machinePreset,
+      snapToGrid: settings.snapToGrid,
+      snapToPoints: settings.snapToPoints,
+      gridSpacingMm: settings.gridSpacingMm,
+    );
+    _recoveryStore.setCustomDirectoryPath(settings.customAutoSaveDir);
+    _reconfigureAutoSaveTimer(settings);
+    _syncWindowTitle();
+  }
+
+  void _reconfigureAutoSaveTimer(AppSettingsController settings) {
+    final enabled = settings.autoSaveEnabled;
+    final interval = widget.autoSaveIntervalOverride ??
+        Duration(minutes: settings.autoSaveIntervalMin);
+    if (enabled == _autoSaveWasEnabled &&
+        interval == _activeAutoSaveInterval &&
+        (enabled ? _autoSaveTimer != null : _autoSaveTimer == null)) {
+      return;
+    }
+    _autoSaveTimer?.cancel();
+    _autoSaveTimer = null;
+    _autoSaveWasEnabled = enabled;
+    _activeAutoSaveInterval = interval;
+    if (enabled) {
+      _autoSaveTimer = Timer.periodic(interval, (_) {
+        _performAutoSave();
+      });
+    }
+  }
+
+  void _handleAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      final settings = _boundSettings;
+      if (settings != null && settings.autoSaveEnabled) {
+        _performAutoSave();
+      }
+    }
+  }
+
+  Future<void> _performAutoSave() async {
+    if (_autoSaveInFlight || !mounted) return;
+    final settings = _boundSettings;
+    if (settings == null || !settings.autoSaveEnabled) return;
+    _autoSaveInFlight = true;
+    try {
+      final s = settings.strings;
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final snapshots = <RecoveryTabSnapshot>[];
+      final changedTabs = <(ProjectTab tab, RecoveryTabSnapshot snap)>[];
+      for (final tab in _tabManager.tabs) {
+        if (tab.isDirty && tab.controller.allItems.isNotEmpty) {
+          final snap = RecoveryTabSnapshot(
+            projectKey: tab.controller.projectId,
+            title: tab.displayTitle(s),
+            fileName: tab.controller.sourceFileName,
+            projectFilePath: tab.controller.projectFilePath,
+            projectJson: tab.controller.serializeProjectJson(),
+          );
+          snapshots.add(snap);
+          if (_lastAutoSavedRevisionByTabId[tab.id] !=
+              tab.controller.changeRevision) {
+            changedTabs.add((tab, snap));
+          }
+        }
+      }
+      if (snapshots.isEmpty) {
+        await _recoveryStore.clear();
+      } else {
+        await _recoveryStore.save(
+          RecoveryBundle(
+            savedAtIso: nowIso,
+            tabs: snapshots,
+          ),
+        );
+        if (changedTabs.isNotEmpty) {
+          final created = await _recoveryStore.saveHistorySnapshots(
+            changedTabs.map((p) => p.$2).toList(growable: false),
+            savedAtIso: nowIso,
+            maxPerProject: settings.maxAutoSavesPerProject,
+          );
+          for (var i = 0; i < changedTabs.length && i < created.length; i++) {
+            final tab = changedTabs[i].$1;
+            final entry = created[i];
+            _lastAutoSavedRevisionByTabId[tab.id] =
+                tab.controller.changeRevision;
+            await settings.recordRecentProject(
+              RecentProjectEntry(
+                projectKey: entry.projectKey,
+                title: entry.title,
+                fileName: entry.fileName,
+                filePath: entry.projectFilePath,
+                autoSaveSnapshotId: entry.id,
+                autoSaveFilePath: entry.storagePath,
+                updatedAtIso: entry.savedAtIso,
+                isAutoSave: true,
+              ),
+            );
+          }
+        }
+      }
+    } catch (_) {
+      // Silent background auto-save.
+    } finally {
+      _autoSaveInFlight = false;
+    }
+  }
+
+  Future<void> _checkPendingRecovery() async {
+    if (_recoveryPromptShown || !mounted) return;
+    _recoveryPromptShown = true;
+    final bundle = await _recoveryStore.load();
+    if (bundle == null || bundle.tabs.isEmpty || !mounted) return;
+
+    final s = AppSettingsScope.stringsOf(context);
+    final cs = Theme.of(context).colorScheme;
+    final shouldRestore = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('recovery_dialog'),
+        title: Row(
+          children: [
+            Icon(Icons.restore_page_outlined, color: cs.primary),
+            const SizedBox(width: 8),
+            Expanded(child: Text(s.recoveryDialogTitle)),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Text(s.recoveryDialogBody(bundle.tabs.length)),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('recovery_discard_btn'),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: Text(s.recoveryDiscardAction),
+          ),
+          FilledButton(
+            key: const ValueKey('recovery_restore_btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(s.recoveryRestoreAction),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted) return;
+    if (shouldRestore == true) {
+      var restoredCount = 0;
+      for (final snap in bundle.tabs) {
+        final useCurrent = restoredCount == 0 &&
+            _controller.allItems.isEmpty &&
+            !_controller.isDirty;
+        final targetTab = useCurrent ? _tabManager.activeTab : _tabManager.createNewTab();
+        try {
+          await targetTab.controller.loadProjectJson(
+            snap.projectJson,
+            fileName: snap.fileName,
+          );
+          targetTab.controller.markDirty();
+          restoredCount++;
+        } catch (_) {
+          if (!useCurrent) {
+            final idx = _tabManager.tabs.indexOf(targetTab);
+            if (idx >= 0) _tabManager.closeTabAt(idx);
+          }
+        }
+      }
+      await _recoveryStore.clear();
+      if (mounted && restoredCount > 0) {
+        _showSnack(s.recoveryRestoredMessage(restoredCount));
+      }
+    } else {
+      await _recoveryStore.clear();
+    }
   }
 
   @override
   void dispose() {
-    _controller.removeListener(_onControllerChanged);
-    if (_ownsController) {
-      _controller.dispose();
-    }
-    _canvasController.dispose();
+    _autoSaveTimer?.cancel();
+    _lifecycleListener?.dispose();
+    _boundSettings?.removeListener(_onSettingsChanged);
+    _tabManager.removeListener(_onTabManagerChanged);
+    _tabManager.dispose();
     _shortcutFocusNode.dispose();
     super.dispose();
   }
 
-  void _onControllerChanged() {
+  void _onTabManagerChanged() {
     final err = _controller.lastError;
     if (err != null && err != _lastShownError && mounted) {
       _lastShownError = err;
@@ -160,6 +402,22 @@ class _StudioScreenState extends State<StudioScreen> {
     } else if (err == null) {
       _lastShownError = null;
     }
+    _syncWindowTitle();
+  }
+
+  void _syncWindowTitle() {
+    if (!mounted) return;
+    final s = _boundSettings?.strings ?? AppSettingsScope.stringsOf(context);
+    final tab = _tabManager.activeTab;
+    final rawTitle = tab.displayTitle(s);
+    final title = tab.isDirty
+        ? '*$rawTitle — Open Stitch Studio'
+        : '$rawTitle — Open Stitch Studio';
+    if (title == _lastWindowTitle) return;
+    _lastWindowTitle = title;
+    SystemChrome.setApplicationSwitcherDescription(
+      ApplicationSwitcherDescription(label: title),
+    );
   }
 
   void _showSnack(String message, {bool isError = false}) {
@@ -224,6 +482,16 @@ class _StudioScreenState extends State<StudioScreen> {
           _saveProject();
         }
       }
+      return KeyEventResult.handled;
+    }
+    if (isCtrl && key == LogicalKeyboardKey.keyN) {
+      if (!_controller.isBusy) {
+        _newProject();
+      }
+      return KeyEventResult.handled;
+    }
+    if (isCtrl && key == LogicalKeyboardKey.keyW) {
+      _closeTab(_tabManager.activeIndex);
       return KeyEventResult.handled;
     }
     if (isCtrl && key == LogicalKeyboardKey.keyO) {
@@ -391,7 +659,67 @@ class _StudioScreenState extends State<StudioScreen> {
     return KeyEventResult.ignored;
   }
 
+  Future<_UnsavedChoice> _confirmUnsavedChangesDialog({
+    required String message,
+  }) async {
+    final s = AppSettingsScope.stringsOf(context);
+    final cs = Theme.of(context).colorScheme;
+    final choice = await showDialog<_UnsavedChoice>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('confirm_unsaved_dialog'),
+        title: Row(
+          children: [
+            Icon(Icons.warning_amber_rounded, color: cs.primary),
+            const SizedBox(width: 8),
+            Expanded(child: Text(s.unsavedChangesTitle)),
+          ],
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Text(message),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('confirm_unsaved_cancel'),
+            onPressed: () => Navigator.of(ctx).pop(_UnsavedChoice.cancel),
+            child: Text(s.actionCancel),
+          ),
+          TextButton(
+            key: const ValueKey('confirm_unsaved_dont_save'),
+            onPressed: () => Navigator.of(ctx).pop(_UnsavedChoice.dontSave),
+            child: Text(s.actionDontSave),
+          ),
+          FilledButton(
+            key: const ValueKey('confirm_unsaved_save'),
+            onPressed: () => Navigator.of(ctx).pop(_UnsavedChoice.save),
+            child: Text(s.actionSave),
+          ),
+        ],
+      ),
+    );
+    return choice ?? _UnsavedChoice.cancel;
+  }
+
+  Future<bool> _confirmCanReplaceActiveTab() async {
+    final tab = _tabManager.activeTab;
+    if (!tab.isDirty || tab.controller.allItems.isEmpty) return true;
+    final s = AppSettingsScope.stringsOf(context);
+    final choice = await _confirmUnsavedChangesDialog(
+      message: s.unsavedReplaceProjectBody(tab.displayTitle(s)),
+    );
+    switch (choice) {
+      case _UnsavedChoice.cancel:
+        return false;
+      case _UnsavedChoice.dontSave:
+        return true;
+      case _UnsavedChoice.save:
+        return _saveProjectForTab(tab);
+    }
+  }
+
   Future<void> _importFile() async {
+    if (!await _confirmCanReplaceActiveTab() || !mounted) return;
     final s = AppSettingsScope.stringsOf(context);
     try {
       final files = await FilePicker.pickFiles(
@@ -415,22 +743,54 @@ class _StudioScreenState extends State<StudioScreen> {
     }
   }
 
-  Future<void> _saveProject() async {
-    final s = AppSettingsScope.stringsOf(context);
+  Future<void> _loadSample() async {
+    if (!await _confirmCanReplaceActiveTab() || !mounted) return;
+    await _controller.loadBuiltInSample();
+  }
+
+  Future<bool> _saveProjectForTab(ProjectTab tab) async {
+    final settings = AppSettingsScope.of(context);
+    final s = settings.strings;
     try {
-      final fileName = '${_controller.designLabel.toLowerCase()}.ostitch';
-      final saved = await _controller.saveProject(
+      final prevProjectId = tab.controller.projectId;
+      final fileName = '${tab.controller.designLabel.toLowerCase()}.ostitch';
+      final saved = await tab.controller.saveProject(
         dialogTitle: s.saveProjectDialogTitle,
       );
       if (saved != null) {
-        _showSnack(s.savedProjectMessage(fileName));
+        _lastAutoSavedRevisionByTabId.remove(tab.id);
+        await settings.recordRecentProject(
+          RecentProjectEntry(
+            projectKey: tab.controller.projectId,
+            title: tab.controller.sourceFileName ?? fileName,
+            fileName: tab.controller.sourceFileName ?? fileName,
+            filePath: tab.controller.projectFilePath,
+            updatedAtIso: DateTime.now().toUtc().toIso8601String(),
+            isAutoSave: false,
+          ),
+          replaceProjectKey: prevProjectId,
+        );
+        if (!_tabManager.hasAnyDirtyTab) {
+          await _recoveryStore.clear();
+        }
+        if (mounted) {
+          _showSnack(s.savedProjectMessage(fileName));
+        }
+        return true;
       }
+      return false;
     } catch (e) {
-      _showSnack(s.projectSaveFailed(e), isError: true);
+      if (mounted) {
+        _showSnack(s.projectSaveFailed(e), isError: true);
+      }
+      return false;
     }
   }
 
+  Future<void> _saveProject() => _saveProjectForTab(_tabManager.activeTab);
+
   Future<void> _openProject() async {
+    if (!await _confirmCanReplaceActiveTab() || !mounted) return;
     final settings = AppSettingsScope.of(context);
     final s = settings.strings;
     try {
@@ -448,14 +808,125 @@ class _StudioScreenState extends State<StudioScreen> {
       } else {
         await settings.setMachinePresetId(doc.machinePresetId);
       }
-      _showSnack(
-        s.openedProjectMessage(
-          _controller.sourceFileName ?? '${doc.designLabel.toLowerCase()}.ostitch',
+      final displayName =
+          _controller.sourceFileName ?? '${doc.designLabel.toLowerCase()}.ostitch';
+      await settings.recordRecentProject(
+        RecentProjectEntry(
+          projectKey: _controller.projectId,
+          title: displayName,
+          fileName: displayName,
+          filePath: _controller.projectFilePath,
+          updatedAtIso: DateTime.now().toUtc().toIso8601String(),
+          isAutoSave: false,
         ),
       );
+      _showSnack(s.openedProjectMessage(displayName));
     } catch (e) {
       _showSnack(s.projectOpenFailed(e), isError: true);
     }
+  }
+
+  Future<void> _openRecentProject(RecentProjectEntry entry) async {
+    final settings = AppSettingsScope.of(context);
+    final s = settings.strings;
+
+    // Focus existing tab if this project is already open.
+    final entryPathKey =
+        (entry.filePath != null && entry.filePath!.trim().isNotEmpty)
+            ? canonicalProjectPathKey(entry.filePath!)
+            : null;
+    for (var i = 0; i < _tabManager.tabs.length; i++) {
+      final tab = _tabManager.tabs[i];
+      if (tab.controller.projectId == entry.projectKey) {
+        _tabManager.selectTab(i);
+        return;
+      }
+      final tabPath = tab.controller.projectFilePath;
+      if (entryPathKey != null &&
+          tabPath != null &&
+          tabPath.trim().isNotEmpty &&
+          canonicalProjectPathKey(tabPath) == entryPathKey) {
+        _tabManager.selectTab(i);
+        return;
+      }
+    }
+
+    String? jsonText;
+    try {
+      if (entry.isAutoSave && entry.autoSaveSnapshotId != null) {
+        jsonText = await _recoveryStore.loadHistoryProjectJson(
+          entry.autoSaveSnapshotId!,
+        );
+      } else if (entry.filePath != null && entry.filePath!.trim().isNotEmpty) {
+        final reader = widget.startupFileReader ?? readStartupProjectFileText;
+        jsonText = await reader(entry.filePath!);
+      }
+    } catch (_) {
+      jsonText = null;
+    }
+
+    if (!mounted) return;
+    if (jsonText == null || jsonText.isEmpty) {
+      _showSnack(s.recentFileNotFound(entry.title), isError: true);
+      return;
+    }
+
+    final active = _tabManager.activeTab;
+    final canReuseActive = active.controller.allItems.isEmpty &&
+        !active.isDirty &&
+        active.controller.sourceFileName == null;
+    final targetTab =
+        canReuseActive ? active : _tabManager.createNewTab(switchTo: true);
+    try {
+      final doc = await targetTab.controller.loadProjectJson(
+        jsonText,
+        fileName: entry.fileName,
+        filePath: entry.filePath,
+        projectId: entry.projectKey,
+      );
+      if (!mounted) return;
+      if (doc.machinePresetId == MachinePresets.customId &&
+          doc.customHoopWidthMm != null &&
+          doc.customHoopHeightMm != null) {
+        await settings.setCustomHoopSize(
+          widthMm: doc.customHoopWidthMm,
+          heightMm: doc.customHoopHeightMm,
+        );
+      } else {
+        await settings.setMachinePresetId(doc.machinePresetId);
+      }
+      if (entry.isAutoSave) {
+        targetTab.controller.markDirty();
+        _showSnack(s.recentSnapshotRestored(entry.title));
+      } else {
+        _showSnack(
+          s.openedProjectMessage(entry.fileName ?? entry.title),
+        );
+      }
+    } catch (e) {
+      if (!canReuseActive) {
+        final idx = _tabManager.tabs.indexOf(targetTab);
+        if (idx >= 0) _tabManager.closeTabAt(idx);
+      }
+      if (mounted) {
+        _showSnack(s.projectOpenFailed(e), isError: true);
+      }
+    }
+  }
+
+  Future<void> _openAutoSaveHistoryEntry(AutoSaveHistoryEntry entry) async {
+    await _openRecentProject(
+      RecentProjectEntry(
+        projectKey: entry.projectKey,
+        title: entry.title,
+        fileName: entry.fileName,
+        filePath: entry.projectFilePath,
+        autoSaveSnapshotId: entry.id,
+        autoSaveFilePath: entry.storagePath,
+        updatedAtIso: entry.savedAtIso,
+        isAutoSave: true,
+      ),
+    );
   }
 
   Future<void> _exportFormat(EmbroideryExportFormat format) async {
@@ -484,8 +955,72 @@ class _StudioScreenState extends State<StudioScreen> {
   }
 
   void _newProject() {
-    _controller.resetDocument();
-    _canvasController.fitHoop();
+    _tabManager.createNewTab(switchTo: true);
+  }
+
+  Future<void> _closeTab(int index) async {
+    final tabs = _tabManager.tabs;
+    if (index < 0 || index >= tabs.length) return;
+    final tab = tabs[index];
+    if (tab.isDirty) {
+      final s = AppSettingsScope.stringsOf(context);
+      final choice = await _confirmUnsavedChangesDialog(
+        message: s.unsavedCloseTabBody(tab.displayTitle(s)),
+      );
+      if (!mounted) return;
+      switch (choice) {
+        case _UnsavedChoice.cancel:
+          return;
+        case _UnsavedChoice.save:
+          final saved = await _saveProjectForTab(tab);
+          if (!saved || !mounted) return;
+        case _UnsavedChoice.dontSave:
+          break;
+      }
+    }
+    _tabManager.closeTabAt(index);
+    if (!_tabManager.hasAnyDirtyTab) {
+      await _recoveryStore.clear();
+    }
+  }
+
+  Future<bool> _confirmCanExitApp() async {
+    final dirty = _tabManager.dirtyTabs;
+    if (dirty.isEmpty) {
+      await _recoveryStore.clear();
+      return true;
+    }
+    if (!mounted) return false;
+    final s = AppSettingsScope.stringsOf(context);
+    final singleName = dirty.length == 1 ? dirty.first.displayTitle(s) : null;
+    final choice = await _confirmUnsavedChangesDialog(
+      message: s.unsavedExitAppBody(dirty.length, singleName),
+    );
+    switch (choice) {
+      case _UnsavedChoice.cancel:
+        return false;
+      case _UnsavedChoice.dontSave:
+        await _recoveryStore.clear();
+        return true;
+      case _UnsavedChoice.save:
+        for (final tab in dirty) {
+          final saved = await _saveProjectForTab(tab);
+          if (!saved) return false;
+        }
+        await _recoveryStore.clear();
+        return true;
+    }
+  }
+
+  Future<AppExitResponse> _handleAppExitRequested() async {
+    final allowed = await _confirmCanExitApp();
+    return allowed ? AppExitResponse.exit : AppExitResponse.cancel;
+  }
+
+  Future<void> _requestExit() async {
+    final allowed = await _confirmCanExitApp();
+    if (!allowed || !mounted) return;
+    (widget.onExit ?? SystemNavigator.pop)();
   }
 
   Future<void> _saveProjectAs() => _saveProject();
@@ -529,6 +1064,11 @@ class _StudioScreenState extends State<StudioScreen> {
             padding: const EdgeInsets.all(16),
             child: SettingsScreen(
               onBack: () => Navigator.of(ctx).pop(),
+              recoveryStore: _recoveryStore,
+              onRestoreAutoSave: (entry) async {
+                Navigator.of(ctx).pop();
+                await _openAutoSaveHistoryEntry(entry);
+              },
             ),
           ),
         ),
@@ -546,13 +1086,15 @@ class _StudioScreenState extends State<StudioScreen> {
       onKeyEvent: _handleKeyEvent,
       child: Scaffold(
         body: ListenableBuilder(
-          listenable: _controller,
+          listenable: _tabManager,
           builder: (context, _) {
+            final c = _controller;
+            final cc = _canvasController;
             return Column(
               children: [
                 // 0. Classic Desktop Menu Bar (28 px)
                 DesktopMenuBar(
-                  controller: _controller,
+                  controller: c,
                   showSequencePanel: _showSequencePanel,
                   showPropertiesPanel: _showPropertiesPanel,
                   onNewProject: _newProject,
@@ -562,10 +1104,10 @@ class _StudioScreenState extends State<StudioScreen> {
                   onImportFile: _importFile,
                   onExportFormat: _exportFormat,
                   onOpenSettings: _openSettings,
-                  onExit: widget.onExit ?? SystemNavigator.pop,
-                  onZoomIn: _canvasController.zoomIn,
-                  onZoomOut: _canvasController.zoomOut,
-                  onFitHoop: _canvasController.fitHoop,
+                  onExit: _requestExit,
+                  onZoomIn: cc.zoomIn,
+                  onZoomOut: cc.zoomOut,
+                  onFitHoop: cc.fitHoop,
                   onRunBoolean: _runBooleanFromMenu,
                   onSimplifyPath: _runSimplifyFromMenu,
                   onToggleSequencePanel: () => setState(
@@ -581,49 +1123,73 @@ class _StudioScreenState extends State<StudioScreen> {
                     final settings = AppSettingsScope.of(context);
                     final next = !settings.snapToGrid;
                     settings.setSnapToGrid(next);
-                    _controller.setSnapToGrid(next);
+                    c.setSnapToGrid(next);
                   },
                   onToggleSnapToPoints: () {
                     final settings = AppSettingsScope.of(context);
                     final next = !settings.snapToPoints;
                     settings.setSnapToPoints(next);
-                    _controller.setSnapToPoints(next);
+                    c.setSnapToPoints(next);
                   },
                   onSelectGridSpacing: (mm) {
                     final settings = AppSettingsScope.of(context);
-                    settings.setGridSpacingMm(mm);
-                    _controller.setGridSpacingMm(mm);
+                    if (mm <= 0) {
+                      settings.setSnapToGrid(false);
+                      c.setSnapToGrid(false);
+                    } else {
+                      settings.setGridSpacingMm(mm);
+                      settings.setSnapToGrid(true);
+                      c.setGridSpacingMm(mm);
+                      c.setSnapToGrid(true);
+                    }
+                  },
+                  recentProjects:
+                      AppSettingsScope.of(context).recentProjects,
+                  onOpenRecentProject: _openRecentProject,
+                  onClearRecentProjects: () {
+                    AppSettingsScope.of(context).clearRecentProjects();
                   },
                 ),
 
-                // 1. Top Menu / Mode Bar (48 px)
+                // 1. Responsive Multi-Row Top Menu / Mode Bar
                 TopMenuBar(
-                  controller: _controller,
+                  controller: c,
                   onImportFile: _importFile,
-                  onLoadSample: _controller.loadBuiltInSample,
+                  onLoadSample: _loadSample,
                   onOpenProject: _openProject,
                   onSaveProject: _saveProject,
                   onExportFormat: _exportFormat,
                   onOpenSettings: _openSettings,
                 ),
 
+                // 1b. Multi-Project Tab Bar (32 px)
+                ProjectTabBar(
+                  manager: _tabManager,
+                  onSelectTab: _tabManager.selectTab,
+                  onCloseTab: _closeTab,
+                  onNewTab: _newProject,
+                ),
+
                 // 2. Main Docked Workspace
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, wsConstraints) {
-                      final rightPanelWidth = wsConstraints.maxWidth < 1100
-                          ? (wsConstraints.maxWidth * 0.30).clamp(240.0, 320.0)
-                          : 340.0;
+                      final maxW = wsConstraints.maxWidth;
+                      final rightPanelWidth = maxW < 860
+                          ? (maxW * 0.28).clamp(216.0, 246.0)
+                          : maxW < 1100
+                              ? (maxW * 0.30).clamp(240.0, 320.0)
+                              : 340.0;
 
                       return Row(
                         children: [
                           // Left Vertical Toolbar (50 px)
                           ToolRail(
-                            controller: _controller,
-                            onZoomIn: _canvasController.zoomIn,
-                            onZoomOut: _canvasController.zoomOut,
-                            onFitHoop: _canvasController.fitHoop,
-                            onCenterInHoop: _controller.centerInHoop,
+                            controller: c,
+                            onZoomIn: cc.zoomIn,
+                            onZoomOut: cc.zoomOut,
+                            onFitHoop: cc.fitHoop,
+                            onCenterInHoop: c.centerInHoop,
                           ),
 
                           // Center Infinite Millimeter Hoop Canvas + optional Simulator bar
@@ -632,10 +1198,10 @@ class _StudioScreenState extends State<StudioScreen> {
                               children: [
                                 Expanded(
                                   child: StudioCanvas(
-                                    controller: _controller,
-                                    canvasController: _canvasController,
+                                    controller: c,
+                                    canvasController: cc,
                                     onImportFile: _importFile,
-                                    onLoadSample: _controller.loadBuiltInSample,
+                                    onLoadSample: _loadSample,
                                     onCanvasPointerDown: () {
                                       if (_isTextInputFocused()) {
                                         FocusManager.instance.primaryFocus
@@ -645,8 +1211,8 @@ class _StudioScreenState extends State<StudioScreen> {
                                     },
                                   ),
                                 ),
-                                if (_controller.simulatorVisible)
-                                  SimulatorBar(controller: _controller),
+                                if (c.simulatorVisible)
+                                  SimulatorBar(controller: c),
                               ],
                             ),
                           ),
@@ -661,9 +1227,9 @@ class _StudioScreenState extends State<StudioScreen> {
                                 ),
                               ),
                               child: !_showPropertiesPanel
-                                  ? SequencePanel(controller: _controller)
+                                  ? SequencePanel(controller: c)
                                   : !_showSequencePanel
-                                      ? InspectorPanel(controller: _controller)
+                                      ? InspectorPanel(controller: c)
                                       : LayoutBuilder(
                                           builder: (context, rightConstraints) {
                                             final totalH =
@@ -684,7 +1250,7 @@ class _StudioScreenState extends State<StudioScreen> {
                                                 SizedBox(
                                                   height: topH,
                                                   child: SequencePanel(
-                                                    controller: _controller,
+                                                    controller: c,
                                                   ),
                                                 ),
                                                 MouseRegion(
@@ -727,7 +1293,7 @@ class _StudioScreenState extends State<StudioScreen> {
                                                 ),
                                                 Expanded(
                                                   child: InspectorPanel(
-                                                    controller: _controller,
+                                                    controller: c,
                                                   ),
                                                 ),
                                               ],
@@ -743,8 +1309,8 @@ class _StudioScreenState extends State<StudioScreen> {
 
                 // 3. Bottom Status Bar (30 px)
                 StatusBar(
-                  controller: _controller,
-                  canvasController: _canvasController,
+                  controller: c,
+                  canvasController: cc,
                   onOpenSettings: _openSettings,
                 ),
               ],

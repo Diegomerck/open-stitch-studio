@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../src/rust/api/bridge_api.dart' as rust_api;
 import '../src/rust/geom/boolean.dart';
 import '../src/rust/open_stitch_bridge.dart';
+import '../studio/recent_projects.dart';
 import '../studio/snap_engine.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
@@ -38,6 +39,9 @@ class DesktopMenuBar extends StatelessWidget {
     required this.onToggleSnapToGrid,
     required this.onToggleSnapToPoints,
     required this.onSelectGridSpacing,
+    this.recentProjects = const [],
+    this.onOpenRecentProject,
+    this.onClearRecentProjects,
   });
 
   final StudioController controller;
@@ -64,6 +68,9 @@ class DesktopMenuBar extends StatelessWidget {
   final VoidCallback onToggleSnapToGrid;
   final VoidCallback onToggleSnapToPoints;
   final ValueChanged<double> onSelectGridSpacing;
+  final List<RecentProjectEntry> recentProjects;
+  final ValueChanged<RecentProjectEntry>? onOpenRecentProject;
+  final VoidCallback? onClearRecentProjects;
 
   @override
   Widget build(BuildContext context) {
@@ -112,12 +119,13 @@ class DesktopMenuBar extends StatelessWidget {
     Widget item({
       Key? key,
       required String label,
+      String? tooltip,
       String? shortcut,
       IconData? icon,
       bool? checked,
       VoidCallback? onPressed,
     }) {
-      return MenuItemButton(
+      final btn = MenuItemButton(
         key: key,
         onPressed: onPressed,
         style: ButtonStyle(
@@ -154,6 +162,13 @@ class DesktopMenuBar extends StatelessWidget {
           label,
           style: const TextStyle(fontSize: 12),
         ),
+      );
+      if (tooltip == null || tooltip.isEmpty) return btn;
+      return Tooltip(
+        message: tooltip,
+        waitDuration: const Duration(milliseconds: 350),
+        preferBelow: false,
+        child: btn,
       );
     }
 
@@ -225,19 +240,152 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_file_new'),
                           label: s.menuNewProject,
+                          tooltip: s.menuNewProjectTooltip,
+                          shortcut: 'Ctrl+N',
                           icon: Icons.insert_drive_file_outlined,
                           onPressed: busy ? null : onNewProject,
                         ),
                         item(
                           key: const ValueKey('menu_file_open'),
                           label: s.menuOpenProject,
+                          tooltip: s.openProjectTooltip,
                           shortcut: 'Ctrl+O',
                           icon: Icons.folder_open_rounded,
                           onPressed: busy ? null : onOpenProject,
                         ),
+                        sub(
+                          key: const ValueKey('menu_file_open_recent'),
+                          label: s.menuOpenRecent,
+                          icon: Icons.history_rounded,
+                          enabled: !busy,
+                          children: recentProjects.isEmpty
+                              ? [
+                                  item(
+                                    key: const ValueKey('menu_recent_empty'),
+                                    label: s.menuNoRecentProjects,
+                                    onPressed: null,
+                                  ),
+                                ]
+                              : [
+                                  for (var idx = 0;
+                                      idx < recentProjects.length;
+                                      idx++)
+                                    Builder(
+                                      builder: (_) {
+                                        final entry = recentProjects[idx];
+                                        final ts = formatCompactTimestamp(
+                                          entry.updatedAtIso,
+                                        );
+                                        final fullTip = entry.filePath ??
+                                            entry.autoSaveFilePath ??
+                                            entry.title;
+                                        return Tooltip(
+                                          message: fullTip,
+                                          waitDuration: const Duration(
+                                            milliseconds: 350,
+                                          ),
+                                          preferBelow: false,
+                                          child: MenuItemButton(
+                                            key: ValueKey('menu_recent_$idx'),
+                                            onPressed:
+                                                onOpenRecentProject == null
+                                                    ? null
+                                                    : () =>
+                                                        onOpenRecentProject!(
+                                                          entry,
+                                                        ),
+                                            style: ButtonStyle(
+                                              minimumSize:
+                                                  WidgetStateProperty.all(
+                                                const Size(280, 30),
+                                              ),
+                                              padding: WidgetStateProperty.all(
+                                                const EdgeInsets.symmetric(
+                                                  horizontal: 10,
+                                                  vertical: 4,
+                                                ),
+                                              ),
+                                              tapTargetSize:
+                                                  MaterialTapTargetSize
+                                                      .shrinkWrap,
+                                            ),
+                                            leadingIcon: Icon(
+                                              entry.isAutoSave
+                                                  ? Icons.autorenew_rounded
+                                                  : Icons.description_outlined,
+                                              size: 15,
+                                              color: entry.isAutoSave
+                                                  ? cs.primary
+                                                  : cs.onSurfaceVariant,
+                                            ),
+                                            trailingIcon: Padding(
+                                              padding: const EdgeInsets.only(
+                                                left: 12,
+                                              ),
+                                              child: entry.isAutoSave
+                                                  ? Container(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 5,
+                                                        vertical: 1.5,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color:
+                                                            cs.primaryContainer,
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(4),
+                                                      ),
+                                                      child: Text(
+                                                        '${s.recentAutoSaveBadge} · $ts',
+                                                        style: TextStyle(
+                                                          fontSize: 9.5,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: cs
+                                                              .onPrimaryContainer,
+                                                        ),
+                                                      ),
+                                                    )
+                                                  : Text(
+                                                      ts,
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        color:
+                                                            cs.onSurfaceVariant,
+                                                      ),
+                                                    ),
+                                            ),
+                                            child: ConstrainedBox(
+                                              constraints: const BoxConstraints(
+                                                maxWidth: 200,
+                                              ),
+                                              child: Text(
+                                                entry.title,
+                                                style: const TextStyle(
+                                                  fontSize: 12,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  const Divider(height: 6),
+                                  item(
+                                    key: const ValueKey('menu_recent_clear'),
+                                    label: s.menuClearRecent,
+                                    tooltip: s.menuClearRecentTooltip,
+                                    icon: Icons.clear_all_rounded,
+                                    onPressed: onClearRecentProjects,
+                                  ),
+                                ],
+                        ),
                         item(
                           key: const ValueKey('menu_file_save'),
                           label: s.menuSaveProject,
+                          tooltip: s.saveProjectTooltip,
                           shortcut: 'Ctrl+S',
                           icon: Icons.save_outlined,
                           onPressed: canSave ? onSaveProject : null,
@@ -245,6 +393,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_file_save_as'),
                           label: s.menuSaveProjectAs,
+                          tooltip: s.menuSaveProjectAsTooltip,
                           shortcut: 'Ctrl+Shift+S',
                           icon: Icons.save_as_outlined,
                           onPressed: canSave ? onSaveProjectAs : null,
@@ -253,6 +402,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_file_import'),
                           label: s.menuImportPngSvg,
+                          tooltip: s.importPngSvgTooltip,
                           icon: Icons.file_open_outlined,
                           onPressed: busy ? null : onImportFile,
                         ),
@@ -265,6 +415,7 @@ class DesktopMenuBar extends StatelessWidget {
                             item(
                               key: const ValueKey('menu_export_pes'),
                               label: s.exportFormatPesLabel,
+                              tooltip: s.exportFormatPesTooltip,
                               icon: Icons.download_rounded,
                               onPressed: canExportStitches
                                   ? () => onExportFormat(EmbroideryExportFormat.pes)
@@ -273,6 +424,7 @@ class DesktopMenuBar extends StatelessWidget {
                             item(
                               key: const ValueKey('menu_export_dst'),
                               label: s.exportFormatDstLabel,
+                              tooltip: s.exportFormatDstTooltip,
                               icon: Icons.download_rounded,
                               onPressed: canExportStitches
                                   ? () => onExportFormat(EmbroideryExportFormat.dst)
@@ -281,6 +433,7 @@ class DesktopMenuBar extends StatelessWidget {
                             item(
                               key: const ValueKey('menu_export_jef'),
                               label: s.exportFormatJefLabel,
+                              tooltip: s.exportFormatJefTooltip,
                               icon: Icons.download_rounded,
                               onPressed: canExportStitches
                                   ? () => onExportFormat(EmbroideryExportFormat.jef)
@@ -290,6 +443,7 @@ class DesktopMenuBar extends StatelessWidget {
                             item(
                               key: const ValueKey('menu_export_svg'),
                               label: s.exportFormatSvgLabel,
+                              tooltip: s.exportFormatSvgTooltip,
                               icon: Icons.polyline_rounded,
                               onPressed: canExportSvg
                                   ? () => onExportFormat(EmbroideryExportFormat.svg)
@@ -301,12 +455,14 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_file_settings'),
                           label: s.menuSettings,
+                          tooltip: s.menuSettingsTooltip,
                           icon: Icons.settings_outlined,
                           onPressed: onOpenSettings,
                         ),
                         item(
                           key: const ValueKey('menu_file_exit'),
                           label: s.menuExit,
+                          tooltip: s.menuExitTooltip,
                           icon: Icons.exit_to_app_rounded,
                           onPressed: onExit,
                         ),
@@ -322,6 +478,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_edit_undo'),
                           label: s.menuUndo,
+                          tooltip: s.undoTooltip,
                           shortcut: 'Ctrl+Z',
                           icon: Icons.undo_rounded,
                           onPressed: c.canUndo ? c.undo : null,
@@ -329,6 +486,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_edit_redo'),
                           label: s.menuRedo,
+                          tooltip: s.redoTooltip,
                           shortcut: 'Ctrl+Shift+Z',
                           icon: Icons.redo_rounded,
                           onPressed: c.canRedo ? c.redo : null,
@@ -337,6 +495,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_edit_duplicate'),
                           label: s.menuDuplicate,
+                          tooltip: s.menuDuplicateTooltip,
                           shortcut: 'Ctrl+D',
                           icon: Icons.copy_all_rounded,
                           onPressed: hasUnlocked ? c.duplicateSelectedObjects : null,
@@ -344,6 +503,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_edit_select_all'),
                           label: s.menuSelectAll,
+                          tooltip: s.menuSelectAllTooltip,
                           shortcut: 'Ctrl+A',
                           icon: Icons.select_all_rounded,
                           onPressed: c.activeItems.isNotEmpty
@@ -353,6 +513,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_edit_delete'),
                           label: s.menuDelete,
+                          tooltip: s.menuDeleteTooltip,
                           shortcut: 'Del',
                           icon: Icons.delete_outline_rounded,
                           onPressed:
@@ -361,6 +522,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_edit_clear_selection'),
                           label: s.menuClearSelection,
+                          tooltip: s.menuClearSelectionTooltip,
                           shortcut: 'Esc',
                           icon: Icons.deselect_rounded,
                           onPressed: hasSelection ? c.clearSelection : null,
@@ -377,6 +539,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_view_zoom_in'),
                           label: s.menuZoomIn,
+                          tooltip: s.menuZoomInTooltip,
                           shortcut: 'Ctrl++',
                           icon: Icons.zoom_in_rounded,
                           onPressed: onZoomIn,
@@ -384,6 +547,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_view_zoom_out'),
                           label: s.menuZoomOut,
+                          tooltip: s.menuZoomOutTooltip,
                           shortcut: 'Ctrl+-',
                           icon: Icons.zoom_out_rounded,
                           onPressed: onZoomOut,
@@ -391,6 +555,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_view_fit_hoop'),
                           label: s.menuFitHoop,
+                          tooltip: s.zoomResetTooltip,
                           shortcut: 'Ctrl+0',
                           icon: Icons.fit_screen_rounded,
                           onPressed: onFitHoop,
@@ -399,42 +564,49 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_view_grid'),
                           label: s.menuToggleGrid,
+                          tooltip: s.menuToggleGridTooltip,
                           checked: c.showGrid,
                           onPressed: c.toggleGrid,
                         ),
                         item(
                           key: const ValueKey('menu_view_rulers'),
                           label: s.menuToggleRulers,
+                          tooltip: s.menuToggleRulersTooltip,
                           checked: c.showRulers,
                           onPressed: c.toggleRulers,
                         ),
                         item(
                           key: const ValueKey('menu_view_true_view'),
                           label: s.menuToggleTrueView,
+                          tooltip: s.trueViewTooltip,
                           checked: c.trueView,
                           onPressed: c.toggleTrueView,
                         ),
                         item(
                           key: const ValueKey('menu_view_needle_drops'),
                           label: s.menuToggleNeedleDrops,
+                          tooltip: s.menuToggleNeedleDropsTooltip,
                           checked: c.showNeedleDrops,
                           onPressed: c.toggleNeedleDrops,
                         ),
                         item(
                           key: const ValueKey('menu_view_jumps'),
                           label: s.menuToggleJumps,
+                          tooltip: s.menuToggleJumpsTooltip,
                           checked: c.showJumps,
                           onPressed: c.toggleJumps,
                         ),
                         item(
                           key: const ValueKey('menu_view_vectors'),
                           label: s.menuToggleVectors,
+                          tooltip: s.vectorsTooltip,
                           checked: c.showVectors,
                           onPressed: c.toggleVectors,
                         ),
                         item(
                           key: const ValueKey('menu_view_simulator'),
                           label: s.menuToggleSimulator,
+                          tooltip: s.simulatorTooltip,
                           checked: c.simulatorVisible,
                           onPressed: c.toggleSimulator,
                         ),
@@ -442,18 +614,21 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_view_snap_grid'),
                           label: s.menuSnapToGrid,
+                          tooltip: s.snapGridTooltip,
                           checked: c.snapToGrid,
                           onPressed: onToggleSnapToGrid,
                         ),
                         item(
                           key: const ValueKey('menu_view_snap_points'),
                           label: s.menuSnapToPoints,
+                          tooltip: s.snapPointsTooltip,
                           checked: c.snapToPoints,
                           onPressed: onToggleSnapToPoints,
                         ),
                         item(
                           key: const ValueKey('menu_view_smart_guides'),
                           label: s.menuSmartGuides,
+                          tooltip: s.menuSmartGuidesTooltip,
                           checked: c.smartGuidesEnabled,
                           onPressed: c.toggleSmartGuides,
                         ),
@@ -462,11 +637,22 @@ class DesktopMenuBar extends StatelessWidget {
                           label: s.menuGridSpacing,
                           icon: Icons.grid_on_rounded,
                           children: [
+                            item(
+                              key: const ValueKey('menu_grid_spacing_off'),
+                              label: s.gridSpacingOffMenuLabel,
+                              tooltip: s.gridSpacingOffTooltip,
+                              checked: !c.snapToGrid,
+                              onPressed: () =>
+                                  onSelectGridSpacing(gridSpacingOffValue),
+                            ),
+                            const Divider(height: 6),
                             for (final mm in supportedGridSpacingsMm)
                               item(
                                 key: ValueKey('menu_grid_spacing_${mm.toInt()}'),
                                 label: '${mm.toInt()} mm',
-                                checked: (c.gridSpacingMm - mm).abs() < 1e-4,
+                                tooltip: s.gridSpacingTooltip(mm),
+                                checked: c.snapToGrid &&
+                                    (c.gridSpacingMm - mm).abs() < 1e-4,
                                 onPressed: () => onSelectGridSpacing(mm),
                               ),
                           ],
@@ -483,6 +669,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_object_group'),
                           label: s.menuGroup,
+                          tooltip: s.menuGroupTooltip,
                           shortcut: 'Ctrl+G',
                           icon: Icons.group_work_outlined,
                           onPressed: canGroup ? c.groupSelectedObjects : null,
@@ -490,6 +677,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_object_ungroup'),
                           label: s.menuUngroup,
+                          tooltip: s.menuUngroupTooltip,
                           shortcut: 'Ctrl+Shift+G',
                           icon: Icons.link_off_rounded,
                           onPressed: canUngroup ? c.ungroupSelectedObjects : null,
@@ -498,6 +686,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_object_flip_h'),
                           label: s.menuFlipH,
+                          tooltip: s.flipHorizontalTooltip,
                           icon: Icons.flip_rounded,
                           onPressed: hasUnlocked
                               ? () => c.flipSelectedObjects(horizontal: true)
@@ -506,6 +695,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_object_flip_v'),
                           label: s.menuFlipV,
+                          tooltip: s.flipVerticalTooltip,
                           icon: Icons.flip_camera_android_rounded,
                           onPressed: hasUnlocked
                               ? () => c.flipSelectedObjects(horizontal: false)
@@ -519,12 +709,14 @@ class DesktopMenuBar extends StatelessWidget {
                           children: [
                             item(
                               label: s.menuAlignLeft,
+                              tooltip: s.alignLeftTooltip,
                               icon: Icons.align_horizontal_left_rounded,
                               onPressed: () =>
                                   c.alignSelectedObjects(VectorAlignment.left),
                             ),
                             item(
                               label: s.menuAlignCenterH,
+                              tooltip: s.alignCenterHTooltip,
                               icon: Icons.align_horizontal_center_rounded,
                               onPressed: () => c.alignSelectedObjects(
                                 VectorAlignment.centerHorizontal,
@@ -532,6 +724,7 @@ class DesktopMenuBar extends StatelessWidget {
                             ),
                             item(
                               label: s.menuAlignRight,
+                              tooltip: s.alignRightTooltip,
                               icon: Icons.align_horizontal_right_rounded,
                               onPressed: () =>
                                   c.alignSelectedObjects(VectorAlignment.right),
@@ -539,12 +732,14 @@ class DesktopMenuBar extends StatelessWidget {
                             const Divider(height: 6),
                             item(
                               label: s.menuAlignTop,
+                              tooltip: s.alignTopTooltip,
                               icon: Icons.align_vertical_top_rounded,
                               onPressed: () =>
                                   c.alignSelectedObjects(VectorAlignment.top),
                             ),
                             item(
                               label: s.menuAlignMiddleV,
+                              tooltip: s.alignCenterVTooltip,
                               icon: Icons.align_vertical_center_rounded,
                               onPressed: () => c.alignSelectedObjects(
                                 VectorAlignment.centerVertical,
@@ -552,6 +747,7 @@ class DesktopMenuBar extends StatelessWidget {
                             ),
                             item(
                               label: s.menuAlignBottom,
+                              tooltip: s.alignBottomTooltip,
                               icon: Icons.align_vertical_bottom_rounded,
                               onPressed: () =>
                                   c.alignSelectedObjects(VectorAlignment.bottom),
@@ -568,6 +764,7 @@ class DesktopMenuBar extends StatelessWidget {
                             item(
                               key: const ValueKey('menu_bool_union'),
                               label: s.booleanUnion,
+                              tooltip: s.booleanUnionTooltip,
                               icon: Icons.join_full_rounded,
                               onPressed: canBool
                                   ? () => onRunBoolean(BooleanOpKind.union)
@@ -576,6 +773,7 @@ class DesktopMenuBar extends StatelessWidget {
                             item(
                               key: const ValueKey('menu_bool_subtract'),
                               label: s.booleanSubtract,
+                              tooltip: s.booleanSubtractTooltip,
                               icon: Icons.join_left_rounded,
                               onPressed: canBool
                                   ? () => onRunBoolean(BooleanOpKind.difference)
@@ -584,6 +782,7 @@ class DesktopMenuBar extends StatelessWidget {
                             item(
                               key: const ValueKey('menu_bool_intersect'),
                               label: s.booleanIntersect,
+                              tooltip: s.booleanIntersectTooltip,
                               icon: Icons.join_inner_rounded,
                               onPressed: canBool
                                   ? () => onRunBoolean(BooleanOpKind.intersect)
@@ -594,6 +793,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_object_simplify'),
                           label: s.menuSimplifyPath,
+                          tooltip: s.menuSimplifyPathTooltip,
                           icon: Icons.auto_fix_normal_rounded,
                           onPressed: hasUnlocked ? onSimplifyPath : null,
                         ),
@@ -609,6 +809,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_stitch_autoroute'),
                           label: s.menuAutoroute,
+                          tooltip: s.autorouteTooltip,
                           icon: Icons.auto_fix_high_rounded,
                           onPressed: canAutoroute ? c.autorouteSequence : null,
                         ),
@@ -616,6 +817,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_stitch_mode_vector'),
                           label: s.menuSwitchVectorMode,
+                          tooltip: s.workspaceModeVectorTooltip,
                           checked: c.workspaceMode == StudioWorkspaceMode.vector,
                           onPressed: () =>
                               c.setWorkspaceMode(StudioWorkspaceMode.vector),
@@ -623,6 +825,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_stitch_mode_stitch'),
                           label: s.menuSwitchStitchMode,
+                          tooltip: s.workspaceModeStitchTooltip,
                           checked: c.workspaceMode == StudioWorkspaceMode.stitch,
                           onPressed: () =>
                               c.setWorkspaceMode(StudioWorkspaceMode.stitch),
@@ -638,6 +841,7 @@ class DesktopMenuBar extends StatelessWidget {
                               item(
                                 key: ValueKey('menu_stitch_angle_$deg'),
                                 label: '$deg°',
+                                tooltip: s.anglePresetTooltip(deg),
                                 onPressed: hasUnlocked
                                     ? () => c.batchUpdateSelectedAngle(
                                           deg.toDouble(),
@@ -659,12 +863,14 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_window_sequence'),
                           label: s.menuSequencePanel,
+                          tooltip: s.menuSequencePanelTooltip,
                           checked: showSequencePanel,
                           onPressed: onToggleSequencePanel,
                         ),
                         item(
                           key: const ValueKey('menu_window_properties'),
                           label: s.menuPropertiesPanel,
+                          tooltip: s.menuPropertiesPanelTooltip,
                           checked: showPropertiesPanel,
                           onPressed: onTogglePropertiesPanel,
                         ),
@@ -672,6 +878,7 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_window_reset_layout'),
                           label: s.menuResetLayout,
+                          tooltip: s.menuResetLayoutTooltip,
                           icon: Icons.dashboard_customize_outlined,
                           onPressed: onResetWorkspaceLayout,
                         ),
@@ -687,12 +894,14 @@ class DesktopMenuBar extends StatelessWidget {
                         item(
                           key: const ValueKey('menu_help_shortcuts'),
                           label: s.menuKeyboardShortcuts,
+                          tooltip: s.menuKeyboardShortcutsTooltip,
                           icon: Icons.keyboard_outlined,
                           onPressed: onShowShortcuts,
                         ),
                         item(
                           key: const ValueKey('menu_help_about'),
                           label: s.menuAbout,
+                          tooltip: s.menuAboutTooltip,
                           icon: Icons.info_outline_rounded,
                           onPressed: onShowAbout,
                         ),
@@ -784,6 +993,8 @@ Future<void> showKeyboardShortcutsDialog(BuildContext context) {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               section(s.shortcutsCatFileEdit, [
+                ('Ctrl+N', s.menuNewProject),
+                ('Ctrl+W', s.closeTabTooltip),
                 ('Ctrl+O', s.menuOpenProject),
                 ('Ctrl+S', s.menuSaveProject),
                 ('Ctrl+Shift+S', s.menuSaveProjectAs),
