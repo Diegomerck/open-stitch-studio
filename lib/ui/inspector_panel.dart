@@ -68,6 +68,26 @@ class _InspectorPanelState extends State<InspectorPanel> {
     );
   }
 
+  Future<void> _runExpandStroke(
+    BuildContext context,
+    StudioController c,
+    AppStrings s,
+  ) async {
+    final count = await c.expandSelectedStrokes();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          count > 0
+              ? s.expandStrokeSuccessMessage(count)
+              : s.expandStrokeEmptyMessage,
+        ),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   Future<void> _runSimplify(
     BuildContext context,
     StudioController c,
@@ -94,6 +114,24 @@ class _InspectorPanelState extends State<InspectorPanel> {
     AppStrings s,
   ) async {
     final ok = await c.applyBooleanOp(op);
+    if (!ok && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(s.booleanEmptyResultMessage),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _runPathfinder(
+    BuildContext context,
+    StudioController c,
+    PathfinderOpKind op,
+    AppStrings s,
+  ) async {
+    final ok = await c.applyPathfinderOp(op);
     if (!ok && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -741,6 +779,25 @@ class _InspectorPanelState extends State<InspectorPanel> {
           s.vectorGeometrySummary(pathCount, nodeCount),
           style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
         ),
+        if (item.rectMeta != null) ...[
+          const SizedBox(height: 8),
+          _LabeledSlider(
+            label: s.rectCornerRadiusLabel,
+            tooltip: s.rectCornerRadiusTooltip,
+            valueText: '${item.rectMeta!.cornerRadiusMm.toStringAsFixed(1)} mm',
+            value: item.rectMeta!.cornerRadiusMm
+                .clamp(0.0, math.max(0.5, item.rectMeta!.maxCornerRadiusMm)),
+            min: 0.0,
+            max: math.max(0.5, item.rectMeta!.maxCornerRadiusMm),
+            divisions: 40,
+            sliderKey: const ValueKey('rect_corner_radius_slider'),
+            onChanged: (v) {
+              if (!item.locked) {
+                c.updateSelectedRectCornerRadius(v, immediate: false);
+              }
+            },
+          ),
+        ],
         if (item.groupId != null) ...[
           const SizedBox(height: 8),
           Wrap(
@@ -856,6 +913,29 @@ class _InspectorPanelState extends State<InspectorPanel> {
           onKeepOriginalChanged: (v) =>
               setState(() => _offsetKeepOriginal = v),
           onApply: () => _runOffset(context, c, s),
+        ),
+        const SizedBox(height: 6),
+        Tooltip(
+          message: s.menuExpandStrokeTooltip,
+          child: OutlinedButton.icon(
+            key: const ValueKey('inspector_expand_stroke_button'),
+            onPressed: c.canExpandStrokeSelection && !c.isBusy
+                ? () => _runExpandStroke(context, c, s)
+                : null,
+            icon: const Icon(Icons.border_outer_rounded, size: 14),
+            label: Text(
+              s.menuExpandStroke,
+              style: const TextStyle(fontSize: 11.5),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              minimumSize: const Size(0, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+          ),
         ),
         const Divider(height: 14),
         _SafeSwitchTile(
@@ -1229,6 +1309,89 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 ),
               ),
             ),
+            Tooltip(
+              message: s.booleanExcludeTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('boolean_exclude_button'),
+                onPressed: canBool
+                    ? () => _runBoolean(context, c, BooleanOpKind.exclude, s)
+                    : null,
+                icon: const Icon(Icons.difference_outlined, size: 14),
+                label: Text(
+                  s.booleanExclude,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: s.pathfinderDivideTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('pathfinder_divide_button'),
+                onPressed: canBool
+                    ? () =>
+                        _runPathfinder(context, c, PathfinderOpKind.divide, s)
+                    : null,
+                icon: const Icon(Icons.grid_view_rounded, size: 14),
+                label: Text(
+                  s.pathfinderDivide,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: s.pathfinderTrimTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('pathfinder_trim_button'),
+                onPressed: canBool
+                    ? () =>
+                        _runPathfinder(context, c, PathfinderOpKind.trim, s)
+                    : null,
+                icon: const Icon(Icons.layers_clear_outlined, size: 14),
+                label: Text(
+                  s.pathfinderTrim,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: s.pathfinderMergeTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('pathfinder_merge_button'),
+                onPressed: canBool
+                    ? () =>
+                        _runPathfinder(context, c, PathfinderOpKind.merge, s)
+                    : null,
+                icon: const Icon(Icons.merge_type_rounded, size: 14),
+                label: Text(
+                  s.pathfinderMerge,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                ),
+              ),
+            ),
           ],
         ),
         const Divider(height: 12),
@@ -1359,6 +1522,29 @@ class _InspectorPanelState extends State<InspectorPanel> {
           onKeepOriginalChanged: (v) =>
               setState(() => _offsetKeepOriginal = v),
           onApply: () => _runOffset(context, c, s),
+        ),
+        const SizedBox(height: 6),
+        Tooltip(
+          message: s.menuExpandStrokeTooltip,
+          child: OutlinedButton.icon(
+            key: const ValueKey('inspector_expand_stroke_button'),
+            onPressed: c.canExpandStrokeSelection && !c.isBusy
+                ? () => _runExpandStroke(context, c, s)
+                : null,
+            icon: const Icon(Icons.border_outer_rounded, size: 14),
+            label: Text(
+              s.menuExpandStroke,
+              style: const TextStyle(fontSize: 10.5),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              minimumSize: const Size(0, 26),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+          ),
         ),
         const Divider(height: 12),
         _buildAppearanceSection(
@@ -2215,6 +2401,7 @@ class _LabeledSlider extends StatelessWidget {
     required this.divisions,
     required this.onChanged,
     this.tooltip,
+    this.sliderKey,
   });
 
   final String label;
@@ -2225,6 +2412,7 @@ class _LabeledSlider extends StatelessWidget {
   final int divisions;
   final ValueChanged<double> onChanged;
   final String? tooltip;
+  final Key? sliderKey;
 
   @override
   Widget build(BuildContext context) {
@@ -2269,6 +2457,7 @@ class _LabeledSlider extends StatelessWidget {
             overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
           ),
           child: Slider(
+            key: sliderKey,
             value: value.clamp(min, max),
             min: min,
             max: max,
@@ -2540,7 +2729,7 @@ class _MetricChip extends StatelessWidget {
   }
 }
 
-class _VectorTransformAlignBar extends StatelessWidget {
+class _VectorTransformAlignBar extends StatefulWidget {
   const _VectorTransformAlignBar({
     required this.controller,
     required this.strings,
@@ -2550,7 +2739,18 @@ class _VectorTransformAlignBar extends StatelessWidget {
   final AppStrings strings;
 
   @override
+  State<_VectorTransformAlignBar> createState() =>
+      _VectorTransformAlignBarState();
+}
+
+class _VectorTransformAlignBarState extends State<_VectorTransformAlignBar> {
+  double _shearXDeg = 0.0;
+  double _shearYDeg = 0.0;
+
+  @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final strings = widget.strings;
     final cs = Theme.of(context).colorScheme;
     final alignItems = <(VectorAlignment, IconData, String)>[
       (
@@ -2582,6 +2782,33 @@ class _VectorTransformAlignBar extends StatelessWidget {
         VectorAlignment.bottom,
         Icons.align_vertical_bottom_rounded,
         strings.alignBottomTooltip,
+      ),
+    ];
+    final canDist = controller.canDistributeSelection;
+    final distItems = <(VectorDistribution, IconData, String, String)>[
+      (
+        VectorDistribution.horizontalCenters,
+        Icons.horizontal_distribute_rounded,
+        strings.distributeHCentersTooltip,
+        'dist_h_centers',
+      ),
+      (
+        VectorDistribution.horizontalSpacing,
+        Icons.space_bar_rounded,
+        strings.distributeHSpacingTooltip,
+        'dist_h_spacing',
+      ),
+      (
+        VectorDistribution.verticalCenters,
+        Icons.vertical_distribute_rounded,
+        strings.distributeVCentersTooltip,
+        'dist_v_centers',
+      ),
+      (
+        VectorDistribution.verticalSpacing,
+        Icons.height_rounded,
+        strings.distributeVSpacingTooltip,
+        'dist_v_spacing',
       ),
     ];
 
@@ -2654,6 +2881,123 @@ class _VectorTransformAlignBar extends StatelessWidget {
                   ),
                 ),
               ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            for (final (dist, icon, tip, keyName) in distItems)
+              Tooltip(
+                message: tip,
+                child: Material(
+                  color: cs.surfaceContainer,
+                  borderRadius: BorderRadius.circular(6),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: ValueKey(keyName),
+                    onTap: canDist
+                        ? () => controller.distributeSelectedObjects(dist)
+                        : null,
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: cs.outlineVariant),
+                      ),
+                      child: Icon(
+                        icon,
+                        size: 15,
+                        color: canDist
+                            ? cs.onSurfaceVariant
+                            : cs.onSurfaceVariant.withValues(alpha: 0.35),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          strings.shearSkewHeader,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            color: cs.onSurfaceVariant,
+          ),
+        ),
+        _LabeledSlider(
+          label: strings.shearXLabel,
+          valueText: '${_shearXDeg.round()}°',
+          value: _shearXDeg.clamp(-45.0, 45.0),
+          min: -45.0,
+          max: 45.0,
+          divisions: 90,
+          onChanged: (v) => setState(() => _shearXDeg = v),
+        ),
+        _LabeledSlider(
+          label: strings.shearYLabel,
+          valueText: '${_shearYDeg.round()}°',
+          value: _shearYDeg.clamp(-45.0, 45.0),
+          min: -45.0,
+          max: 45.0,
+          divisions: 90,
+          onChanged: (v) => setState(() => _shearYDeg = v),
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            FilledButton.tonalIcon(
+              key: const ValueKey('shear_apply_button'),
+              onPressed: controller.hasUnlockedSelection &&
+                      (_shearXDeg.abs() > 0.25 || _shearYDeg.abs() > 0.25)
+                  ? () {
+                      controller.shearSelectedObjects(
+                        shearXDeg: _shearXDeg,
+                        shearYDeg: _shearYDeg,
+                      );
+                      setState(() {
+                        _shearXDeg = 0.0;
+                        _shearYDeg = 0.0;
+                      });
+                    }
+                  : null,
+              icon: const Icon(Icons.transform_rounded, size: 14),
+              label: Text(
+                strings.shearApplyAction,
+                style: const TextStyle(fontSize: 10.5),
+              ),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: const Size(0, 26),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+            ),
+            Tooltip(
+              message: strings.menuTransformAgainTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('transform_again_button'),
+                onPressed: controller.canTransformAgain
+                    ? controller.transformAgain
+                    : null,
+                icon: const Icon(Icons.repeat_rounded, size: 14),
+                label: Text(
+                  strings.menuTransformAgain,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+              ),
+            ),
           ],
         ),
       ],

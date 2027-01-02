@@ -101,6 +101,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<List<Polygon2D>> dco_decode_list_list_polygon_2_d(dynamic raw);
 
   @protected
+  List<PathfinderLayerInput> dco_decode_list_pathfinder_layer_input(
+    dynamic raw,
+  );
+
+  @protected
+  List<PathfinderPiece> dco_decode_list_pathfinder_piece(dynamic raw);
+
+  @protected
   List<Point2D> dco_decode_list_point_2_d(dynamic raw);
 
   @protected
@@ -144,6 +152,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
+
+  @protected
+  PathfinderLayerInput dco_decode_pathfinder_layer_input(dynamic raw);
+
+  @protected
+  PathfinderOpKind dco_decode_pathfinder_op_kind(dynamic raw);
+
+  @protected
+  PathfinderPiece dco_decode_pathfinder_piece(dynamic raw);
 
   @protected
   Point2D dco_decode_point_2_d(dynamic raw);
@@ -291,6 +308,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PathfinderLayerInput> sse_decode_list_pathfinder_layer_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PathfinderPiece> sse_decode_list_pathfinder_piece(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<Point2D> sse_decode_list_point_2_d(SseDeserializer deserializer);
 
   @protected
@@ -342,6 +369,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
+  PathfinderLayerInput sse_decode_pathfinder_layer_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PathfinderOpKind sse_decode_pathfinder_op_kind(SseDeserializer deserializer);
+
+  @protected
+  PathfinderPiece sse_decode_pathfinder_piece(SseDeserializer deserializer);
 
   @protected
   Point2D sse_decode_point_2_d(SseDeserializer deserializer);
@@ -508,6 +546,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_pathfinder_layer_input(
+    List<PathfinderLayerInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_pathfinder_piece(
+    List<PathfinderPiece> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_point_2_d(List<Point2D> self, SseSerializer serializer);
 
   @protected
@@ -575,6 +625,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pathfinder_layer_input(
+    PathfinderLayerInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pathfinder_op_kind(
+    PathfinderOpKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pathfinder_piece(
+    PathfinderPiece self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_point_2_d(Point2D self, SseSerializer serializer);

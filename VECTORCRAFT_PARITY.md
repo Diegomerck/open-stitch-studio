@@ -11,7 +11,8 @@ This document tracks **complete VectorCraft feature parity** inside **Open Stitc
 | Phase | Target | Focus |
 | :--- | :--- | :--- |
 | **Phase 10A (Done)** | `v0.10.0` | Master Checklist (`VECTORCRAFT_PARITY.md`), Eyedropper (`I`), Offset Path (`Object` menu + Inspector), Knife / Scissors (`K`), Production Worksheet Export (HTML / Printable PDF-ready), Custom Machine Hoop Manager, `.EXP` (Melco / Bernina) Exporter |
-| **Phase 10B (Backlog)** | `v1.0.0` | Pencil / Freehand, Expand Stroke, Extended Booleans (`Exclude`/`Divide`/`Trim`/`Merge`/`Compound`), Geometry Path Eraser, Stroke Cap/Join/Dash, Multi-Fill/Stroke Appearance Stack, Gradients, Opacity/Blend Modes, Linked Swatches (`.GPL`/`.ASE`), Nested Layers & Isolation Mode, Multiple Artboards / Multi-Hoop Docs, Custom Ruler Guides, Snap-to-Segment/Intersection, Navigator Minimap, Wireframe Outline Mode, Distribute, Shear/Skew, Transform Again, Per-Object Resize/Rotate Handles, Cut/Copy/Paste, Select by Color/Type, Custom Rebindable Shortcuts, `.PNG`/`.VP3` Export, Extended Thread Charts |
+| **Phase 10B — Batch 1 (Done)** | `v0.10.1` | Pencil / Freehand (`D`), Path Eraser (`X`), Expand Stroke, Extended Booleans (`Exclude` / `Divide` / `Trim` / `Merge`), Node Edit Join/Break (`Ctrl+J`), Rect Corner Radius & Line (`L`), Arrange (Z-Order), Distribute, Shear/Skew, Per-Object Resize/Rotate Handles, Transform Again (`Ctrl+Alt+D`), Cut/Copy/Paste/Paste in Place, Select by Color / Stitch Type |
+| **Phase 10B — Batch 2 (Backlog)** | `v1.0.0` | Stroke Cap/Join/Dash, Multi-Fill/Stroke Appearance Stack, Gradients, Opacity/Blend Modes, Linked Swatches (`.GPL`/`.ASE`), Nested Layers & Isolation Mode, Multiple Artboards / Multi-Hoop Docs, Custom Ruler Guides, Snap-to-Segment/Intersection, Navigator Minimap, Wireframe Outline Mode, Custom Rebindable Shortcuts, `.PNG`/`.VP3` Export, Extended Thread Charts |
 
 ---
 
@@ -22,22 +23,22 @@ This document tracks **complete VectorCraft feature parity** inside **Open Stitc
 | `[x]` | Select / Move | `V` | Click, Shift+click multi-select, drag selected objects with smart-guide snap |
 | `[x]` | Box / Marquee Select | `M` (Vector) / `B` (Stitch) | Rectangular area selection across visible objects |
 | `[x]` | Node Edit (Core) | `N` | Drag vertices & cubic Bézier handles, Corner/Smooth/Symmetric modes, insert/delete nodes |
-| `[~]` | Node Edit (Advanced) | `N` | Missing: direct segment dragging, join two open endpoints, break path at node |
+| `[~]` | Node Edit (Advanced) | `N` | Join endpoints / close loop (`Ctrl+J`) and Break path at node done; direct segment dragging still pending |
 | `[x]` | Pen / Cubic Bézier | `B` (Vector) | Click corners, drag smooth handles, `Alt`-break symmetry, click start to close |
-| `[ ]` | Pencil / Freehand Drawing | — | Planned for Phase 10B (freehand stroke capture + curve smoothing) |
+| `[x]` | Pencil / Freehand Drawing | `D` (Vector) | Freehand stroke capture with Rust RDP curve smoothing (`0.15 / 0.35 / 0.70 mm`) and auto-close near start |
 | `[x]` | Shapes (Core) | `U`, `O`, `P` | Rectangle, Ellipse / Circle (`Shift` constrain), Regular Polygon & Star |
-| `[~]` | Shapes (Advanced) | — | Missing: live corner radius for rectangles, Line / Arc / Spiral primitives |
+| `[~]` | Shapes (Advanced) | `L` (Line) | Live corner radius for rectangles (`.ostitch` v3 persisted) and Line primitive (`Shift` = 45°) done; Arc / Spiral primitives still pending |
 | `[x]` | Eraser (Object-level) | `E` | Brush sweep excludes touched objects cleanly with Undo/Redo |
-| `[ ]` | Path Eraser (Geometry-level) | — | Planned for Phase 10B (carve/erase sub-segments inside a closed path) |
+| `[x]` | Path Eraser (Geometry-level) | `X` (Vector) | Carves closed polygons via `cavalier_contours` and splits open polylines along swept brush (`1 / 2 / 4 mm`) |
 | `[x]` | Text / Lettering (Core) | `T` | Straight & curved arc text, 3 styles, spacing, alignment, convert to editable paths |
 | `[~]` | Text (Advanced) | — | Missing: Text-on-arbitrary-Bézier path & system `.TTF`/`.OTF` font picker |
 | `[x]` | Eyedropper | `I` | Sample fill, stroke, and stitch properties onto selection or next drawn shape (`Undo`/`Redo`) |
 | `[x]` | Offset Path / Expand | `Object` menu + Inspector | `cavalier_contours` positive outset / negative inset, open-path ribbon expand, keep/replace (`Undo`/`Redo`) |
 | `[x]` | Knife / Scissors | `K` | Slice open and closed vector paths along a drawn line (`Shift` = 45°, `Undo`/`Redo`) |
-| `[ ]` | Expand Stroke (Stroke to Path) | — | Planned for Phase 10B (convert styled/dashed stroke to closed outline polygon) |
+| `[x]` | Expand Stroke (Stroke to Path) | `Object` menu + Inspector | Converts open polylines and closed polygon strokes into closed filled outline polygons via `cavalier_contours` |
 | `[x]` | Simplify Path (RDP) | `Object` menu + Inspector | Rust Ramer–Douglas–Peucker simplification with tolerance slider |
 | `[x]` | Boolean Core | `Object` menu + Inspector | `Union`, `Difference`, `Intersect` via `cavalier_contours` |
-| `[ ]` | Extended Booleans / Pathfinder | — | Planned for Phase 10B: `Exclude (XOR)`, `Divide`, `Trim`, `Merge`, `Crop`, `Outline`, Compound Paths |
+| `[~]` | Extended Booleans / Pathfinder | `Object` menu + Inspector | `Exclude (XOR)`, `Divide`, `Trim`, `Merge` done in Rust `cavalier_contours`; `Crop` / `Outline` / Compound Paths pending |
 | `[x]` | Manual Embroidery Digitizing | `R`, `S`, `F` | Running Stitch, Satin Column, Tatami Fill interactive drawing tools |
 
 ---
@@ -84,12 +85,12 @@ This document tracks **complete VectorCraft feature parity** inside **Open Stitc
 | :---: | :--- | :--- | :--- |
 | `[x]` | Flip Horizontal / Vertical | `Object` menu + Inspector | Mirrors selected objects, Bézier handles, and text metadata around selection pivot |
 | `[x]` | Align (6-Way) | `Object → Align` + Inspector | Left, Center H, Right, Top, Middle V, Bottom |
-| `[ ]` | Distribute | — | Planned for Phase 10B (horizontal/vertical equal spacing & center distribution) |
-| `[~]` | Scale & Rotate | Inspector (Document) | Document-level W×H (aspect lock) & rotation slider done; per-object bounding-box resize/rotate handles & numeric X/Y/W/H missing |
-| `[ ]` | Shear / Skew | — | Planned for Phase 10B (numeric and interactive skew transforms) |
+| `[x]` | Distribute | `Object → Distribute` + Inspector | Horizontal/vertical equal spacing & center distribution (3+ objects, `Undo`/`Redo`) |
+| `[~]` | Scale & Rotate | Canvas handles + Inspector | Document W×H/rotation AND per-object corner scale (`Shift` aspect lock) + top rotation knob (`Shift` = 15°) done; numeric per-object X/Y/W/H inputs pending |
+| `[x]` | Shear / Skew | Inspector | Numeric Skew X / Skew Y sliders (`-45°..+45°`) with Apply & `Undo`/`Redo` |
 | `[x]` | Duplicate | `Ctrl+D` / `Edit → Duplicate` | Duplicates unlocked selection offset `+3 mm` clamped inside hoop |
-| `[ ]` | Transform Again / Step-and-Repeat | — | Planned for Phase 10B (repeat last move/scale/rotate transform with `Ctrl+Alt+D` or dialog) |
-| `[~]` | Z-Order Arrange | Sequence Panel | Drag & up/down arrows done; `Object → Arrange` menu (Bring/Send Front/Back) missing |
+| `[x]` | Transform Again / Step-and-Repeat | `Ctrl+Alt+D` / `Object` + Inspector | Repeats last translate, scale, rotate, shear, or duplicate transform |
+| `[x]` | Z-Order Arrange | `Object → Arrange` + Sequence Panel | Drag/arrows plus Bring to Front, Bring Forward, Send Backward, Send to Back (`Ctrl+[/]`) |
 
 ---
 
@@ -107,8 +108,8 @@ This document tracks **complete VectorCraft feature parity** inside **Open Stitc
 | `[x]` | CLI `.ostitch` Launch Handling | Startup | Direct project open via command-line argument |
 | `[x]` | Keyboard Shortcut Reference Dialog | `Help → Keyboard Shortcuts` | Categorized read-only reference modal |
 | `[ ]` | Custom Rebindable Shortcuts & Profiles | — | Planned for Phase 10B (user keymap rebinding, conflict detection, JSON profiles) |
-| `[ ]` | Cut / Copy / Paste / Paste in Place | — | Planned for Phase 10B (`Ctrl+X` / `Ctrl+C` / `Ctrl+V` / `Ctrl+Shift+V` clipboard) |
-| `[ ]` | Select by Color / Stitch Type | — | Planned for Phase 10B (`Edit → Select` filters) |
+| `[x]` | Cut / Copy / Paste / Paste in Place | `Edit` menu / `Ctrl+X/C/V/Shift+V` | Cross-tab safe internal clipboard with `+3 mm` cumulative offset or in-place paste |
+| `[x]` | Select by Color / Stitch Type | `Edit → Select Same` | Same Color (brand+code/Brother RGB) and Same Stitch Type filters |
 | `[x]` | Import Raster & Vector | `File → Import` | PNG/JPG (`vtracer` 1.0 seam-free cutout) + SVG (`usvg` + `kurbo`) |
 | `[x]` | Export `.SVG` | `File → Export` | Standalone millimeter SVG with fill/stroke appearance & holes |
 | `[ ]` | Export `.PNG` | — | Planned for Phase 10B (rasterized high-DPI design preview export) |

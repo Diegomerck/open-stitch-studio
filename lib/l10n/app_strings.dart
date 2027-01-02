@@ -1612,4 +1612,174 @@ class AppStrings {
   String customHoopDeleteConfirmBody(String name) => isEs
       ? '¿Eliminar el bastidor personalizado "$name"?'
       : 'Delete the custom hoop "$name"?';
+
+  // =========================================================================
+  // Phase 10B Batch 1: Clipboard, Select Same, Arrange, Distribute, Shear,
+  // Transform Again, Pencil, Path Eraser, Expand Stroke, Extended Booleans,
+  // Node Join/Break, Corner Radius & Line Primitive
+  // =========================================================================
+
+  // Clipboard & Select Same
+  String get menuCut => isEs ? 'Cortar' : 'Cut';
+  String get menuCutTooltip => isEs
+      ? 'Corta los objetos seleccionados al portapapeles interno (Ctrl+X).'
+      : 'Cuts selected objects to the internal clipboard (Ctrl+X).';
+  String get menuCopy => isEs ? 'Copiar' : 'Copy';
+  String get menuCopyTooltip => isEs
+      ? 'Copia los objetos seleccionados al portapapeles interno (Ctrl+C).'
+      : 'Copies selected objects to the internal clipboard (Ctrl+C).';
+  String get menuPaste => isEs ? 'Pegar' : 'Paste';
+  String get menuPasteTooltip => isEs
+      ? 'Pega los objetos del portapapeles con desplazamiento +3 mm (Ctrl+V).'
+      : 'Pastes clipboard objects offset by +3 mm (Ctrl+V).';
+  String get menuPasteInPlace =>
+      isEs ? 'Pegar en el mismo lugar' : 'Paste in Place';
+  String get menuPasteInPlaceTooltip => isEs
+      ? 'Pega los objetos del portapapeles en su posición exacta (Ctrl+Shift+V).'
+      : 'Pastes clipboard objects at their exact position (Ctrl+Shift+V).';
+  String get menuSelectSameSubmenu =>
+      isEs ? 'Seleccionar similar' : 'Select Same';
+  String get menuSelectSameColor =>
+      isEs ? 'Mismo color' : 'Same Color';
+  String get menuSelectSameColorTooltip => isEs
+      ? 'Selecciona todos los objetos activos con el mismo color de hilo.'
+      : 'Selects all active objects sharing the same thread color.';
+  String get menuSelectSameStitchType =>
+      isEs ? 'Mismo tipo de puntada' : 'Same Stitch Type';
+  String get menuSelectSameStitchTypeTooltip => isEs
+      ? 'Selecciona todos los objetos activos con el mismo tipo de puntada.'
+      : 'Selects all active objects sharing the same stitch type.';
+
+  // Arrange (Z-Order)
+  String get menuArrangeSubmenu => isEs ? 'Ordenar' : 'Arrange';
+  String get menuBringToFront =>
+      isEs ? 'Traer al frente' : 'Bring to Front';
+  String get menuBringToFrontTooltip => isEs
+      ? 'Envía los objetos seleccionados al frente de la secuencia (Ctrl+Shift+]).'
+      : 'Moves selected objects to the top/front of the sequence (Ctrl+Shift+]).';
+  String get menuBringForward =>
+      isEs ? 'Traer adelante' : 'Bring Forward';
+  String get menuBringForwardTooltip => isEs
+      ? 'Avanza los objetos seleccionados un nivel hacia el frente (Ctrl+]).'
+      : 'Moves selected objects forward one layer (Ctrl+]).';
+  String get menuSendBackward =>
+      isEs ? 'Enviar atrás' : 'Send Backward';
+  String get menuSendBackwardTooltip => isEs
+      ? 'Retrocede los objetos seleccionados un nivel hacia el fondo (Ctrl+[).'
+      : 'Moves selected objects backward one layer (Ctrl+[).';
+  String get menuSendToBack =>
+      isEs ? 'Enviar al fondo' : 'Send to Back';
+  String get menuSendToBackTooltip => isEs
+      ? 'Envía los objetos seleccionados al fondo de la secuencia (Ctrl+Shift+[).'
+      : 'Moves selected objects to the bottom/back of the sequence (Ctrl+Shift+[).';
+
+  // Distribute
+  String get menuDistributeSubmenu => isEs ? 'Distribuir' : 'Distribute';
+  String get distributeHCenters =>
+      isEs ? 'Centros horizontales' : 'Horizontal Centers';
+  String get distributeHCentersTooltip => isEs
+      ? 'Distribuye los centros horizontalmente de forma uniforme (3+ objetos).'
+      : 'Evenly distributes horizontal centers (3+ objects).';
+  String get distributeHSpacing =>
+      isEs ? 'Espaciado horizontal' : 'Horizontal Spacing';
+  String get distributeHSpacingTooltip => isEs
+      ? 'Iguala el espacio libre horizontal entre objetos (3+ objetos).'
+      : 'Equalizes horizontal gaps between objects (3+ objects).';
+  String get distributeVCenters =>
+      isEs ? 'Centros verticales' : 'Vertical Centers';
+  String get distributeVCentersTooltip => isEs
+      ? 'Distribuye los centros verticalmente de forma uniforme (3+ objetos).'
+      : 'Evenly distributes vertical centers (3+ objects).';
+  String get distributeVSpacing =>
+      isEs ? 'Espaciado vertical' : 'Vertical Spacing';
+  String get distributeVSpacingTooltip => isEs
+      ? 'Iguala el espacio libre vertical entre objetos (3+ objetos).'
+      : 'Equalizes vertical gaps between objects (3+ objects).';
+
+  // Shear / Skew & Transform Again
+  String get shearSkewHeader => isEs ? 'Inclinar / Sesgar' : 'Shear / Skew';
+  String get shearXLabel => isEs ? 'Sesgo X' : 'Skew X';
+  String get shearYLabel => isEs ? 'Sesgo Y' : 'Skew Y';
+  String get shearApplyAction => isEs ? 'Aplicar sesgo' : 'Apply Skew';
+  String get menuTransformAgain =>
+      isEs ? 'Repetir transformación' : 'Transform Again';
+  String get menuTransformAgainTooltip => isEs
+      ? 'Repite el último movimiento, escala, rotación, sesgo o duplicado (Ctrl+Alt+D).'
+      : 'Repeats the last translate, scale, rotate, shear, or duplicate transform (Ctrl+Alt+D).';
+
+  // Pencil / Freehand, Path Eraser & Expand Stroke
+  String get toolPencil => isEs ? 'Lápiz libre (D)' : 'Pencil / Freehand (D)';
+  String get toolPencilTooltip => isEs
+      ? 'Lápiz libre (D): dibuja trazos a mano alzada suavizados con RDP en rutas editables.'
+      : 'Pencil / Freehand (D): draw RDP-smoothed freehand strokes into editable paths.';
+  String get pencilHudHint => isEs
+      ? 'Lápiz (D): arrastra para dibujar · vuelve al inicio para cerrar'
+      : 'Pencil (D): drag to draw · return to start to close';
+  String get pencilSmoothLabel => isEs ? 'Suavizado' : 'Smooth';
+
+  String get toolPathEraser =>
+      isEs ? 'Borrador de trazo (X)' : 'Path Eraser (X)';
+  String get toolPathEraserTooltip => isEs
+      ? 'Borrador de trazo (X): recorta o divide segmentos a lo largo del pincel.'
+      : 'Path Eraser (X): carves or erases sub-segments along the dragged brush.';
+  String get pathEraserHudHint => isEs
+      ? 'Borrador de trazo (X): arrastra sobre el objeto para recortarlo'
+      : 'Path Eraser (X): drag across paths to carve segments';
+  String get pathEraserRadiusLabel => isEs ? 'Radio' : 'Radius';
+  String pathEraserSuccessMessage(int count) => isEs
+      ? 'Trazo recortado en $count objeto(s).'
+      : 'Carved segments on $count object(s).';
+  String get pathEraserNoHitMessage => isEs
+      ? 'El borrador de trazo no tocó ningún segmento.'
+      : 'Path eraser did not touch any segments.';
+
+  String get menuExpandStroke =>
+      isEs ? 'Expandir trazo' : 'Expand Stroke';
+  String get menuExpandStrokeTooltip => isEs
+      ? 'Convierte trazos vectoriales en polígonos rellenos cerrados (Outline).'
+      : 'Converts vector strokes into closed filled outline polygons.';
+  String expandStrokeSuccessMessage(int count) => isEs
+      ? 'Se expandió el trazo en $count objeto(s).'
+      : 'Expanded stroke on $count object(s).';
+  String get expandStrokeEmptyMessage => isEs
+      ? 'Selecciona un objeto con trazo o ruta abierta para expandir.'
+      : 'Select an object with a stroke or open path to expand.';
+
+  // Extended Boolean & Pathfinder Operations
+  String get booleanExclude => isEs ? 'Excluir (XOR)' : 'Exclude (XOR)';
+  String get booleanExcludeTooltip => isEs
+      ? 'Mantiene solo las zonas que no se superponen entre las formas seleccionadas.'
+      : 'Keeps only non-overlapping regions between the selected shapes.';
+  String get pathfinderDivide => isEs ? 'Dividir' : 'Divide';
+  String get pathfinderDivideTooltip => isEs
+      ? 'Divide todas las intersecciones superpuestas en piezas independientes sin solape.'
+      : 'Splits all overlapping intersections into independent non-overlapping pieces.';
+  String get pathfinderTrim => isEs ? 'Recortar (Trim)' : 'Trim';
+  String get pathfinderTrimTooltip => isEs
+      ? 'Recorta las partes ocultas debajo de objetos superiores eliminando solapamientos.'
+      : 'Subtracts upper occluding shapes from lower shapes to eliminate hidden overlap.';
+  String get pathfinderMerge => isEs ? 'Combinar (Merge)' : 'Merge';
+  String get pathfinderMergeTooltip => isEs
+      ? 'Recorta solapamientos ocultos y une las formas del mismo color.'
+      : 'Trims hidden overlap and merges shapes sharing the same color.';
+
+  // Node Edit Join / Break, Corner Radius & Line Primitive
+  String get nodeBreakAction => isEs ? 'Cortar nodo' : 'Break';
+  String get nodeBreakMenuItem =>
+      isEs ? 'Cortar trazado en nodo' : 'Break Path at Node';
+  String get nodeJoinAction => isEs ? 'Unir' : 'Join';
+  String get nodeJoinTooltip => isEs
+      ? 'Cierra una ruta abierta o une los extremos más cercanos de 2 rutas abiertas (Ctrl+J).'
+      : 'Closes a single open path or joins the closest endpoints of 2 open paths (Ctrl+J).';
+  String get rectCornerRadiusLabel => isEs ? 'Radio de esquina' : 'Corner Radius';
+  String get rectCornerRadiusTooltip => isEs
+      ? 'Redondea las 4 esquinas del rectángulo en milímetros.'
+      : 'Rounds the 4 corners of the rectangle in millimeters.';
+  String get toolLine => isEs ? 'Línea (L)' : 'Line (L)';
+  String get toolLineTooltip => isEs
+      ? 'Línea recta (L): arrastra para dibujar un trazo recto (Shift = 45°).'
+      : 'Line (L): drag to draw a straight stroke (Shift = 45°).';
+  String get shapeHintLine => isEs
+      ? 'Línea (L): arrastra para trazar (Shift = 45°)'
+      : 'Line (L): drag to draw (Shift = 45°)';
 }

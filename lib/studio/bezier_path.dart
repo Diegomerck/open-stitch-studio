@@ -508,3 +508,98 @@ StudioBezierPath flipBezierPath(
         .toList(growable: false),
   );
 }
+
+/// Scales every anchor and handle in [path] around `(pivotX, pivotY)`.
+StudioBezierPath scaleBezierPath(
+  StudioBezierPath path, {
+  required double pivotX,
+  required double pivotY,
+  required double scaleX,
+  required double scaleY,
+}) {
+  Point2D map(Point2D p) => Point2D(
+        x: pivotX + (p.x - pivotX) * scaleX,
+        y: pivotY + (p.y - pivotY) * scaleY,
+      );
+  return path.copyWith(
+    anchors: path.anchors
+        .map(
+          (a) => BezierAnchor(
+            position: map(a.position),
+            inHandle: a.inHandle == null ? null : map(a.inHandle!),
+            outHandle: a.outHandle == null ? null : map(a.outHandle!),
+            mode: a.mode,
+          ),
+        )
+        .toList(growable: false),
+  );
+}
+
+/// Rotates every anchor and handle in [path] clockwise by [angleDeg] around
+/// `(pivotX, pivotY)`.
+StudioBezierPath rotateBezierPath(
+  StudioBezierPath path, {
+  required double pivotX,
+  required double pivotY,
+  required double angleDeg,
+}) {
+  if (angleDeg.abs() < 1e-6) return path;
+  final rad = angleDeg * math.pi / 180.0;
+  final cosA = math.cos(rad);
+  final sinA = math.sin(rad);
+  Point2D map(Point2D p) {
+    final dx = p.x - pivotX;
+    final dy = p.y - pivotY;
+    return Point2D(
+      x: pivotX + dx * cosA - dy * sinA,
+      y: pivotY + dx * sinA + dy * cosA,
+    );
+  }
+
+  return path.copyWith(
+    anchors: path.anchors
+        .map(
+          (a) => BezierAnchor(
+            position: map(a.position),
+            inHandle: a.inHandle == null ? null : map(a.inHandle!),
+            outHandle: a.outHandle == null ? null : map(a.outHandle!),
+            mode: a.mode,
+          ),
+        )
+        .toList(growable: false),
+  );
+}
+
+/// Shears (skews) every anchor and handle in [path] around `(pivotX, pivotY)`.
+StudioBezierPath shearBezierPath(
+  StudioBezierPath path, {
+  required double pivotX,
+  required double pivotY,
+  double shearXDeg = 0.0,
+  double shearYDeg = 0.0,
+}) {
+  final kx = math.tan(shearXDeg.clamp(-60.0, 60.0) * math.pi / 180.0);
+  final ky = math.tan(shearYDeg.clamp(-60.0, 60.0) * math.pi / 180.0);
+  if (kx.abs() < 1e-6 && ky.abs() < 1e-6) return path;
+  Point2D map(Point2D p) {
+    final dx = p.x - pivotX;
+    final dy = p.y - pivotY;
+    return Point2D(
+      x: pivotX + dx + kx * dy,
+      y: pivotY + dy + ky * dx,
+    );
+  }
+
+  return path.copyWith(
+    anchors: path.anchors
+        .map(
+          (a) => BezierAnchor(
+            position: map(a.position),
+            inHandle: a.inHandle == null ? null : map(a.inHandle!),
+            outHandle: a.outHandle == null ? null : map(a.outHandle!),
+            mode: a.mode,
+          ),
+        )
+        .toList(growable: false),
+  );
+}

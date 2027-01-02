@@ -1,6 +1,8 @@
 use anyhow::Result;
 
-pub use crate::geom::boolean::BooleanOpKind;
+pub use crate::geom::boolean::{
+    BooleanOpKind, PathfinderLayerInput, PathfinderOpKind, PathfinderPiece,
+};
 pub use crate::geom::lettering::{TextAlignment, TextFontStyle};
 pub use crate::model::element::{
     MachineConfig, ReverseRailsMode, SatinMethod, SatinRails, SatinSplitMethod, StitchParams,
@@ -103,7 +105,7 @@ pub fn export_exp(
     crate::export::exp::export_exp(&plan, &label, offset_x_mm, offset_y_mm)
 }
 
-/// Applies a 2D boolean operation (`Union`, `Difference`, or `Intersect`) to
+/// Applies a 2D boolean operation (`Union`, `Difference`, `Intersect`, or `Exclude`) to
 /// two closed polygon sets using `cavalier_contours`.
 pub fn boolean_polygons(
     subject: Vec<Polygon2D>,
@@ -113,6 +115,15 @@ pub fn boolean_polygons(
     Ok(crate::geom::boolean::boolean_polygon_sets(
         &subject, &clip, op,
     ))
+}
+
+/// Applies a multi-layer Pathfinder operation (`Divide`, `Trim`, or `Merge`)
+/// across closed-polygon layers ordered bottom-to-top.
+pub fn pathfinder_polygons(
+    layers: Vec<PathfinderLayerInput>,
+    op: PathfinderOpKind,
+) -> Result<Vec<PathfinderPiece>> {
+    Ok(crate::geom::boolean::pathfinder_polygon_layers(&layers, op))
 }
 
 /// Simplifies a list of polygons using Ramer–Douglas–Peucker in millimeters.
@@ -126,6 +137,18 @@ pub fn simplify_polygons(polygons: Vec<Polygon2D>, tolerance_mm: f64) -> Vec<Pol
 /// closed capsule polygon of half-width `delta_mm`.
 pub fn offset_polygons(polygons: Vec<Polygon2D>, delta_mm: f64) -> Result<Vec<Polygon2D>> {
     Ok(crate::geom::offset::offset_polygons(&polygons, delta_mm))
+}
+
+/// Expands open polylines and closed polygon boundaries into closed filled
+/// stroke outline polygons of total width `stroke_width_mm`.
+pub fn expand_stroke_polygons(
+    polygons: Vec<Polygon2D>,
+    stroke_width_mm: f64,
+) -> Result<Vec<Polygon2D>> {
+    Ok(crate::geom::offset::expand_stroke_polygons(
+        &polygons,
+        stroke_width_mm,
+    ))
 }
 
 /// Cuts open polylines and closed polygons along the segment `cut_start -> cut_end`,

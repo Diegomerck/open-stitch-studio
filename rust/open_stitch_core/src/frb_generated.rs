@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -645447855;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 106247735;
 
 // Section: executor
 
@@ -148,6 +148,46 @@ fn wire__crate__api__bridge_api__boolean_polygons_impl(
                             api_subject,
                             api_clip,
                             api_op,
+                        )?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__bridge_api__expand_stroke_polygons_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "expand_stroke_polygons",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_polygons =
+                <Vec<crate::model::geometry::Polygon2D>>::sse_decode(&mut deserializer);
+            let api_stroke_width_mm = <f64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::bridge_api::expand_stroke_polygons(
+                            api_polygons,
+                            api_stroke_width_mm,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -679,6 +719,44 @@ fn wire__crate__api__bridge_api__open_stitch_core_version_impl(
         },
     )
 }
+fn wire__crate__api__bridge_api__pathfinder_polygons_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "pathfinder_polygons",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_layers =
+                <Vec<crate::geom::boolean::PathfinderLayerInput>>::sse_decode(&mut deserializer);
+            let api_op = <crate::geom::boolean::PathfinderOpKind>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok =
+                            crate::api::bridge_api::pathfinder_polygons(api_layers, api_op)?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__bridge_api__simplify_polygons_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -839,6 +917,7 @@ impl SseDecode for crate::geom::boolean::BooleanOpKind {
             0 => crate::geom::boolean::BooleanOpKind::Union,
             1 => crate::geom::boolean::BooleanOpKind::Difference,
             2 => crate::geom::boolean::BooleanOpKind::Intersect,
+            3 => crate::geom::boolean::BooleanOpKind::Exclude,
             _ => unreachable!("Invalid variant for BooleanOpKind: {}", inner),
         };
     }
@@ -930,6 +1009,34 @@ impl SseDecode for Vec<Vec<crate::model::geometry::Polygon2D>> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<Vec<crate::model::geometry::Polygon2D>>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::geom::boolean::PathfinderLayerInput> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::geom::boolean::PathfinderLayerInput>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::geom::boolean::PathfinderPiece> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::geom::boolean::PathfinderPiece>::sse_decode(
                 deserializer,
             ));
         }
@@ -1112,6 +1219,43 @@ impl SseDecode for Option<u8> {
         } else {
             return None;
         }
+    }
+}
+
+impl SseDecode for crate::geom::boolean::PathfinderLayerInput {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_colorKey = <u32>::sse_decode(deserializer);
+        let mut var_polygons = <Vec<crate::model::geometry::Polygon2D>>::sse_decode(deserializer);
+        return crate::geom::boolean::PathfinderLayerInput {
+            color_key: var_colorKey,
+            polygons: var_polygons,
+        };
+    }
+}
+
+impl SseDecode for crate::geom::boolean::PathfinderOpKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::geom::boolean::PathfinderOpKind::Divide,
+            1 => crate::geom::boolean::PathfinderOpKind::Trim,
+            2 => crate::geom::boolean::PathfinderOpKind::Merge,
+            _ => unreachable!("Invalid variant for PathfinderOpKind: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::geom::boolean::PathfinderPiece {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_sourceIndex = <u32>::sse_decode(deserializer);
+        let mut var_polygons = <Vec<crate::model::geometry::Polygon2D>>::sse_decode(deserializer);
+        return crate::geom::boolean::PathfinderPiece {
+            source_index: var_sourceIndex,
+            polygons: var_polygons,
+        };
     }
 }
 
@@ -1564,32 +1708,44 @@ fn pde_ffi_dispatcher_primary_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         3 => wire__crate__api__bridge_api__boolean_polygons_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__bridge_api__export_dst_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__bridge_api__export_exp_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__bridge_api__export_jef_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__bridge_api__export_pes_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__bridge_api__export_svg_impl(port, ptr, rust_vec_len, data_len),
-        9 => {
+        4 => wire__crate__api__bridge_api__expand_stroke_polygons_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        5 => wire__crate__api__bridge_api__export_dst_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__bridge_api__export_exp_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__bridge_api__export_jef_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__bridge_api__export_pes_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__bridge_api__export_svg_impl(port, ptr, rust_vec_len, data_len),
+        10 => {
             wire__crate__api__bridge_api__generate_stitches_impl(port, ptr, rust_vec_len, data_len)
         }
-        10 => wire__crate__api__bridge_api__generate_stitches_from_document_impl(
+        11 => wire__crate__api__bridge_api__generate_stitches_from_document_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        11 => wire__crate__api__bridge_api__generate_text_polygons_impl(
+        12 => wire__crate__api__bridge_api__generate_text_polygons_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        12 => wire__crate__api__bridge_api__import_svg_impl(port, ptr, rust_vec_len, data_len),
-        13 => {
+        13 => wire__crate__api__bridge_api__import_svg_impl(port, ptr, rust_vec_len, data_len),
+        14 => {
             wire__crate__api__bridge_api__knife_cut_polygons_impl(port, ptr, rust_vec_len, data_len)
         }
-        15 => wire__crate__api__bridge_api__offset_polygons_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__bridge_api__trace_image_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__bridge_api__offset_polygons_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__bridge_api__pathfinder_polygons_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        20 => wire__crate__api__bridge_api__trace_image_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1604,11 +1760,11 @@ fn pde_ffi_dispatcher_sync_impl(
     match func_id {
         1 => wire__crate__api__bridge_api__auto_convert_to_satin_impl(ptr, rust_vec_len, data_len),
         2 => wire__crate__api__bridge_api__autoroute_object_order_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__bridge_api__match_brother_color_impl(ptr, rust_vec_len, data_len),
-        16 => {
+        15 => wire__crate__api__bridge_api__match_brother_color_impl(ptr, rust_vec_len, data_len),
+        17 => {
             wire__crate__api__bridge_api__open_stitch_core_version_impl(ptr, rust_vec_len, data_len)
         }
-        17 => wire__crate__api__bridge_api__simplify_polygons_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__bridge_api__simplify_polygons_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1681,6 +1837,7 @@ impl flutter_rust_bridge::IntoDart for crate::geom::boolean::BooleanOpKind {
             Self::Union => 0.into_dart(),
             Self::Difference => 1.into_dart(),
             Self::Intersect => 2.into_dart(),
+            Self::Exclude => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -1762,6 +1919,70 @@ impl flutter_rust_bridge::IntoIntoDart<crate::model::element::MachineConfig>
     for crate::model::element::MachineConfig
 {
     fn into_into_dart(self) -> crate::model::element::MachineConfig {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::geom::boolean::PathfinderLayerInput {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.color_key.into_into_dart().into_dart(),
+            self.polygons.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::geom::boolean::PathfinderLayerInput
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::geom::boolean::PathfinderLayerInput>
+    for crate::geom::boolean::PathfinderLayerInput
+{
+    fn into_into_dart(self) -> crate::geom::boolean::PathfinderLayerInput {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::geom::boolean::PathfinderOpKind {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Divide => 0.into_dart(),
+            Self::Trim => 1.into_dart(),
+            Self::Merge => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::geom::boolean::PathfinderOpKind
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::geom::boolean::PathfinderOpKind>
+    for crate::geom::boolean::PathfinderOpKind
+{
+    fn into_into_dart(self) -> crate::geom::boolean::PathfinderOpKind {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::geom::boolean::PathfinderPiece {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.source_index.into_into_dart().into_dart(),
+            self.polygons.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::geom::boolean::PathfinderPiece
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::geom::boolean::PathfinderPiece>
+    for crate::geom::boolean::PathfinderPiece
+{
+    fn into_into_dart(self) -> crate::geom::boolean::PathfinderPiece {
         self
     }
 }
@@ -2347,6 +2568,7 @@ impl SseEncode for crate::geom::boolean::BooleanOpKind {
                 crate::geom::boolean::BooleanOpKind::Union => 0,
                 crate::geom::boolean::BooleanOpKind::Difference => 1,
                 crate::geom::boolean::BooleanOpKind::Intersect => 2,
+                crate::geom::boolean::BooleanOpKind::Exclude => 3,
                 _ => {
                     unimplemented!("");
                 }
@@ -2424,6 +2646,26 @@ impl SseEncode for Vec<Vec<crate::model::geometry::Polygon2D>> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <Vec<crate::model::geometry::Polygon2D>>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::geom::boolean::PathfinderLayerInput> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::geom::boolean::PathfinderLayerInput>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::geom::boolean::PathfinderPiece> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::geom::boolean::PathfinderPiece>::sse_encode(item, serializer);
         }
     }
 }
@@ -2564,6 +2806,39 @@ impl SseEncode for Option<u8> {
         if let Some(value) = self {
             <u8>::sse_encode(value, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::geom::boolean::PathfinderLayerInput {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.color_key, serializer);
+        <Vec<crate::model::geometry::Polygon2D>>::sse_encode(self.polygons, serializer);
+    }
+}
+
+impl SseEncode for crate::geom::boolean::PathfinderOpKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::geom::boolean::PathfinderOpKind::Divide => 0,
+                crate::geom::boolean::PathfinderOpKind::Trim => 1,
+                crate::geom::boolean::PathfinderOpKind::Merge => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
+impl SseEncode for crate::geom::boolean::PathfinderPiece {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u32>::sse_encode(self.source_index, serializer);
+        <Vec<crate::model::geometry::Polygon2D>>::sse_encode(self.polygons, serializer);
     }
 }
 

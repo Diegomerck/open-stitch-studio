@@ -4,8 +4,51 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../frb_generated.dart';
+import '../model/geometry.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 /// Boolean set operation applied to closed polygon regions in millimeter space.
-enum BooleanOpKind { union, difference, intersect }
+enum BooleanOpKind { union, difference, intersect, exclude }
+
+/// Input layer for multi-layer Pathfinder operations ordered bottom-to-top.
+class PathfinderLayerInput {
+  final int colorKey;
+  final List<Polygon2D> polygons;
+
+  const PathfinderLayerInput({required this.colorKey, required this.polygons});
+
+  @override
+  int get hashCode => colorKey.hashCode ^ polygons.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PathfinderLayerInput &&
+          runtimeType == other.runtimeType &&
+          colorKey == other.colorKey &&
+          polygons == other.polygons;
+}
+
+/// Multi-layer Pathfinder set operation preserving layer attribution.
+enum PathfinderOpKind { divide, trim, merge }
+
+/// Resulting piece from a multi-layer Pathfinder operation referencing the
+/// originating input layer (`source_index`).
+class PathfinderPiece {
+  final int sourceIndex;
+  final List<Polygon2D> polygons;
+
+  const PathfinderPiece({required this.sourceIndex, required this.polygons});
+
+  @override
+  int get hashCode => sourceIndex.hashCode ^ polygons.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PathfinderPiece &&
+          runtimeType == other.runtimeType &&
+          sourceIndex == other.sourceIndex &&
+          polygons == other.polygons;
+}

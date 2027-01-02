@@ -78,7 +78,9 @@ class StudioController extends ChangeNotifier {
         _targetHeightMm = initialMachinePreset.safeDefaultTargetWidthMm,
         _traceConfig = defaultTraceConfig(
           targetWidthMm: initialMachinePreset.safeDefaultTargetWidthMm,
-        );
+        ) {
+    StudioClipboard.instance.addListener(_safeNotify);
+  }
 
   final StudioEngine engine;
 
@@ -143,6 +145,9 @@ class StudioController extends ChangeNotifier {
   int _polygonSides = 5;
   bool _polygonStarMode = false;
   double _starInnerRatio = 0.45;
+  double _pencilSmoothMm = 0.35;
+  double _pathEraserRadiusMm = 2.0;
+  double _rectCornerRadiusMm = 0.0;
 
   // Phase 9 (v0.9.0): Thread brand charts, Fabric presets & Colorways
   ThreadBrand _activeThreadBrand = ThreadBrand.brother;
@@ -178,6 +183,12 @@ class StudioController extends ChangeNotifier {
   bool _smartGuidesEnabled = true;
   bool _isTranslatingObjects = false;
   Point2D? _translateDragOriginCenterHoopMm;
+  double _translateAccumBaseDx = 0.0;
+  double _translateAccumBaseDy = 0.0;
+  LastTransformRecord? _lastTransform;
+  bool _isTransformingSelection = false;
+  List<StudioItem>? _transformDragStartItems;
+  Point2D? _transformDragPivotBase;
 
   // Status & concurrency control.
   bool _isBusy = false;
@@ -296,7 +307,8 @@ class StudioController extends ChangeNotifier {
   bool get isVectorShapeTool =>
       _activeTool == StudioTool.drawRect ||
       _activeTool == StudioTool.drawEllipse ||
-      _activeTool == StudioTool.drawPolygon;
+      _activeTool == StudioTool.drawPolygon ||
+      _activeTool == StudioTool.drawLine;
 
   bool get isBezierTool => _activeTool == StudioTool.drawBezier;
 
@@ -355,6 +367,37 @@ class StudioController extends ChangeNotifier {
   int get polygonSides => _polygonSides;
   bool get polygonStarMode => _polygonStarMode;
   double get starInnerRatio => _starInnerRatio;
+  double get pencilSmoothMm => _pencilSmoothMm;
+  double get pathEraserRadiusMm => _pathEraserRadiusMm;
+  double get rectCornerRadiusMm => _rectCornerRadiusMm;
+
+  void setRectCornerRadiusMm(double mm) {
+    final next = mm.clamp(0.0, 50.0);
+    if ((_rectCornerRadiusMm - next).abs() < 1e-4) return;
+    _rectCornerRadiusMm = next;
+    _safeNotify();
+  }
+
+  void setPencilSmoothMm(double mm) {
+    final next = mm.clamp(0.05, 2.0);
+    if ((_pencilSmoothMm - next).abs() < 1e-4) return;
+    _pencilSmoothMm = next;
+    _safeNotify();
+  }
+
+  void setPathEraserRadiusMm(double mm) {
+    final next = mm.clamp(0.5, 10.0);
+    if ((_pathEraserRadiusMm - next).abs() < 1e-4) return;
+    _pathEraserRadiusMm = next;
+    _safeNotify();
+  }
+
+  bool get canExpandStrokeSelection => selectedItems.any(
+        (i) =>
+            !i.locked &&
+            i.baseObject.polygons.isNotEmpty &&
+            (i.hasStroke || i.baseObject.polygons.any(isOpenPolygon)),
+      );
 
   void setPolygonSides(int sides) {
     final next = sides.clamp(3, 12);
@@ -432,6 +475,12 @@ class StudioController extends ChangeNotifier {
   Point2D? get translateDragOriginCenterHoopMm =>
       _translateDragOriginCenterHoopMm;
   bool get hasUnlockedSelection => selectedItems.any((i) => !i.locked);
+  bool get canCopy => selectedItems.isNotEmpty;
+  bool get canPaste => StudioClipboard.instance.isNotEmpty;
+  bool get canTransformAgain => _lastTransform != null && hasUnlockedSelection;
+  LastTransformRecord? get lastTransform => _lastTransform;
+  bool get canDistributeSelection =>
+      selectedItems.where((i) => !i.locked).length >= 3;
 
   bool get isBusy => _isBusy;
   String? get lastError => _lastError;
@@ -463,6 +512,7 @@ class StudioController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    StudioClipboard.instance.removeListener(_safeNotify);
     _debounceTimer?.cancel();
     simulatorStitchNotifier.dispose();
     super.dispose();
@@ -1161,6 +1211,7 @@ class StudioController extends ChangeNotifier {
     return true;
   }
 
+
   /// Switches the selected Bézier anchor node mode (`corner` / `smooth` /
   /// `symmetric`), re-flattens its polygon ring, and regenerates stitches.
   bool setSelectedBezierNodeMode(BezierNodeMode mode) {
@@ -1335,6 +1386,241 @@ class StudioController extends ChangeNotifier {
     return true;
   }
 
+  /// Commits a rounded or sharp rectangle storing live-editable [StudioRectMeta]
+  /// in base coordinates so corner radius can be adjusted later in InspectorPanel.
+  bool commitRectangleShape(
+    double x0DesignMm,
+    double y0DesignMm,
+    double x1DesignMm,
+    double y1DesignMm, {
+    double? cornerRadiusMm,
+  }) {
+    final rDesign = (cornerRadiusMm ?? _rectCornerRadiusMm).clamp(0.0, 50.0);
+    final hasExisting = _items.isNotEmpty;
+    final p0 = hasExisting
+        ? _designToBasePoint(Point2D(x: x0DesignMm, y: y0DesignMm))
+        : Point2D(x: x0DesignMm, y: y0DesignMm);
+    final p1 = hasExisting
+        ? _designToBasePoint(Point2D(x: x1DesignMm, y: y1DesignMm))
+        : Point2D(x: x1DesignMm, y: y1DesignMm);
+    final left = math.min(p0.x, p1.x);
+    final right = math.max(p0.x, p1.x);
+    final top = math.min(p0.y, p1.y);
+    final bottom = math.max(p0.y, p1.y);
+    final w = right - left;
+    final h = bottom - top;
+    if (w < 0.2 || h < 0.2) return false;
+    final clampedR = rDesign.clamp(0.0, math.min(w, h) * 0.5);
+    final ring = buildRoundedRectangleRing(
+      left,
+      top,
+      right,
+      bottom,
+      cornerRadiusMm: clampedR,
+    );
+    final area = computeRingAreaMm2(ring);
+    if (area < 0.05) return false;
+    final meta = StudioRectMeta(
+      x: left,
+      y: top,
+      widthMm: w,
+      heightMm: h,
+      cornerRadiusMm: clampedR,
+    );
+
+    final color = activeDrawColor;
+    final sampled = _sampledStyle;
+    final swatch = sampled?.swatch ?? ThreadSwatch.fromBrother(color);
+    final baseParams = sampled?.stitchParams ?? defaultStitchParams();
+    final params = copyStitchParams(
+      baseParams,
+      maxStitchLengthMm: math.min(
+        baseParams.maxStitchLengthMm,
+        _machinePreset.maxStitchLengthMm,
+      ),
+    );
+    final effectiveHasFill = sampled?.hasFill ?? true;
+    final effectiveStrokeIdx = sampled?.strokeColorIndex;
+    final effectiveStrokeWidth = sampled?.strokeWidthMm ?? 0.0;
+    final effectiveStitchType = sampled != null &&
+            (sampled.stitchType == StitchType.tatamiFill ||
+                sampled.stitchType == StitchType.tatamiWithOutline)
+        ? sampled.stitchType
+        : StitchType.tatamiFill;
+    final newObj = StudioObject(
+      id: 'manual_${++_manualIdCounter}',
+      brotherIndex: swatch.brotherFallbackIndex,
+      brotherName: swatch.name,
+      colorR: swatch.r,
+      colorG: swatch.g,
+      colorB: swatch.b,
+      visible: true,
+      isDarkOutline: false,
+      stitchType: effectiveStitchType,
+      polygons: [Polygon2D(outer: ring, holes: const [], areaMm2: area)],
+      params: params,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
+    );
+    final newItem = StudioItem(
+      baseObject: newObj,
+      rectMeta: meta,
+      threadBrand: swatch.brand,
+      threadCode: swatch.code,
+      threadName: swatch.name,
+      fabricPresetId: sampled?.fabricPresetId ?? _activeFabricPresetId,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
+    );
+
+    _pushUndo();
+    if (!hasExisting) {
+      final b = objectBounds(newObj);
+      _baseWidthMm = math.max(1.0, b.maxX - b.minX);
+      _baseHeightMm = math.max(1.0, b.maxY - b.minY);
+      _baseCenterX = (b.minX + b.maxX) * 0.5;
+      _baseCenterY = (b.minY + b.maxY) * 0.5;
+      _targetWidthMm = _baseWidthMm;
+      _targetHeightMm = _baseHeightMm;
+      _rotationDeg = 0.0;
+      _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
+      _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
+      _items = [newItem];
+    } else {
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _items = [..._items, newItem];
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    }
+    _selectedObjectIds = {newObj.id};
+    _selectedNodeHandle = null;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Updates the corner radius of the single selected rectangle with [StudioRectMeta].
+  bool updateSelectedRectCornerRadius(
+    double radiusMm, {
+    bool immediate = true,
+  }) {
+    final item = singleSelectedItem;
+    if (item == null || item.locked || item.rectMeta == null) return false;
+    final meta = item.rectMeta!;
+    final clamped = radiusMm.clamp(0.0, meta.maxCornerRadiusMm);
+    if ((clamped - meta.cornerRadiusMm).abs() < 1e-4) return false;
+    final nextMeta = meta.copyWith(cornerRadiusMm: clamped);
+    final ring = buildRoundedRectangleRing(
+      nextMeta.x,
+      nextMeta.y,
+      nextMeta.x + nextMeta.widthMm,
+      nextMeta.y + nextMeta.heightMm,
+      cornerRadiusMm: nextMeta.cornerRadiusMm,
+    );
+    final area = computeRingAreaMm2(ring);
+    if (immediate) {
+      _pushUndo();
+    } else {
+      _currentRevision = ++_revisionSeq;
+    }
+    _items = _items.map((it) {
+      if (it.id != item.id) return it;
+      return it.copyWith(
+        rectMeta: nextMeta,
+        baseObject: copyStudioObject(
+          it.baseObject,
+          polygons: [Polygon2D(outer: ring, holes: const [], areaMm2: area)],
+        ),
+      );
+    }).toList();
+    _scheduleRegenerate(immediate: immediate);
+    return true;
+  }
+
+  /// Commits a 2-point open line primitive (`runningStitch`) onto the hoop.
+  bool commitLineShape(Point2D startDesignMm, Point2D endDesignMm) {
+    final dx = endDesignMm.x - startDesignMm.x;
+    final dy = endDesignMm.y - startDesignMm.y;
+    if (math.sqrt(dx * dx + dy * dy) < 0.4) return false;
+    final hasExisting = _items.isNotEmpty;
+    final p0 = hasExisting ? _designToBasePoint(startDesignMm) : startDesignMm;
+    final p1 = hasExisting ? _designToBasePoint(endDesignMm) : endDesignMm;
+    final color = activeDrawColor;
+    final sampled = _sampledStyle;
+    final swatch = sampled?.swatch ?? ThreadSwatch.fromBrother(color);
+    final baseParams = sampled?.stitchParams ?? defaultStitchParams();
+    final params = copyStitchParams(
+      baseParams,
+      maxStitchLengthMm: math.min(
+        baseParams.maxStitchLengthMm,
+        _machinePreset.maxStitchLengthMm,
+      ),
+    );
+    final strokeW =
+        (sampled?.strokeWidthMm ?? 0.0) > 0 ? sampled!.strokeWidthMm : 0.8;
+    final strokeIdx = sampled?.strokeColorIndex ?? swatch.brotherFallbackIndex;
+    final newObj = StudioObject(
+      id: 'manual_${++_manualIdCounter}',
+      brotherIndex: swatch.brotherFallbackIndex,
+      brotherName: swatch.name,
+      colorR: swatch.r,
+      colorG: swatch.g,
+      colorB: swatch.b,
+      visible: true,
+      isDarkOutline: swatch.brotherFallbackIndex == 20,
+      stitchType: StitchType.runningStitch,
+      polygons: [
+        Polygon2D(outer: [p0, p1], holes: const [], areaMm2: -1.0),
+      ],
+      params: params,
+      hasFill: false,
+      strokeColorIndex: strokeIdx,
+      strokeWidthMm: strokeW,
+    );
+    final newItem = StudioItem(
+      baseObject: newObj,
+      threadBrand: swatch.brand,
+      threadCode: swatch.code,
+      threadName: swatch.name,
+      fabricPresetId: sampled?.fabricPresetId ?? _activeFabricPresetId,
+      hasFill: false,
+      strokeColorIndex: strokeIdx,
+      strokeWidthMm: strokeW,
+    );
+    _pushUndo();
+    if (!hasExisting) {
+      final b = objectBounds(newObj);
+      _baseWidthMm = math.max(1.0, b.maxX - b.minX);
+      _baseHeightMm = math.max(1.0, b.maxY - b.minY);
+      _baseCenterX = (b.minX + b.maxX) * 0.5;
+      _baseCenterY = (b.minY + b.maxY) * 0.5;
+      _targetWidthMm = _baseWidthMm;
+      _targetHeightMm = _baseHeightMm;
+      _rotationDeg = 0.0;
+      _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
+      _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
+      _items = [newItem];
+    } else {
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _items = [..._items, newItem];
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    }
+    _selectedObjectIds = {newObj.id};
+    _selectedNodeHandle = null;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
   /// Commits a closed vector shape primitive (Rectangle, Ellipse, Polygon/Star)
   /// directly onto the active hoop in design-mm coordinates and regenerates
   /// stitches seamlessly.
@@ -1443,6 +1729,485 @@ class StudioController extends ChangeNotifier {
     _selectedNodeHandle = null;
     _scheduleRegenerate(immediate: true);
     return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 10B: Pencil / Freehand, Path Eraser & Expand Stroke
+  // ---------------------------------------------------------------------------
+
+  /// Simplifies a captured freehand stroke via Rust RDP and commits it as an
+  /// editable open (`runningStitch`) or closed (`tatamiFill`) vector path.
+  Future<bool> commitFreehandPath(
+    List<Point2D> designPts, {
+    required bool closed,
+  }) async {
+    if (designPts.length < (closed ? 3 : 2)) return false;
+
+    final hasExisting = _items.isNotEmpty;
+    final sx = hasExisting && _baseWidthMm > 1e-4
+        ? _targetWidthMm / _baseWidthMm
+        : 1.0;
+    final sy = hasExisting && _baseHeightMm > 1e-4
+        ? _targetHeightMm / _baseHeightMm
+        : 1.0;
+    final avgScale = ((sx + sy) * 0.5).abs();
+    final baseTol = _pencilSmoothMm / math.max(1e-4, avgScale);
+
+    final basePts = hasExisting
+        ? designPts.map(_designToBasePoint).toList(growable: false)
+        : List<Point2D>.from(designPts);
+    final rawPoly = Polygon2D(
+      outer: basePts,
+      holes: const [],
+      areaMm2: closed ? math.max(0.05, computeRingAreaMm2(basePts)) : -1.0,
+    );
+
+    List<Polygon2D> simplifiedPolys;
+    try {
+      simplifiedPolys = await engine.simplifyPolygons(
+        polygons: [rawPoly],
+        toleranceMm: baseTol,
+      );
+      if (_disposed) return false;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return false;
+    }
+
+    if (simplifiedPolys.isEmpty) return false;
+    final finalPts = simplifiedPolys.first.outer;
+    if (closed && finalPts.length < 3) return false;
+    if (!closed && finalPts.length < 2) return false;
+    final area = closed ? computeRingAreaMm2(finalPts) : -1.0;
+    if (closed && area < 0.05) return false;
+
+    final color = activeDrawColor;
+    final sampled = _sampledStyle;
+    final swatch = sampled?.swatch ?? ThreadSwatch.fromBrother(color);
+    final baseParams = sampled?.stitchParams ?? defaultStitchParams();
+    final params = copyStitchParams(
+      baseParams,
+      maxStitchLengthMm: math.min(
+        baseParams.maxStitchLengthMm,
+        _machinePreset.maxStitchLengthMm,
+      ),
+    );
+    final effectiveHasFill = closed ? (sampled?.hasFill ?? true) : false;
+    final effectiveStrokeIdx = closed
+        ? sampled?.strokeColorIndex
+        : (sampled?.strokeColorIndex ?? swatch.brotherFallbackIndex);
+    final effectiveStrokeWidth = closed
+        ? (sampled?.strokeWidthMm ?? 0.0)
+        : ((sampled?.strokeWidthMm ?? 0.0) > 0 ? sampled!.strokeWidthMm : 0.8);
+    final newObj = StudioObject(
+      id: 'manual_${++_manualIdCounter}',
+      brotherIndex: swatch.brotherFallbackIndex,
+      brotherName: swatch.name,
+      colorR: swatch.r,
+      colorG: swatch.g,
+      colorB: swatch.b,
+      visible: true,
+      isDarkOutline: swatch.brotherFallbackIndex == 20 && !closed,
+      stitchType: closed ? StitchType.tatamiFill : StitchType.runningStitch,
+      polygons: [
+        Polygon2D(outer: finalPts, holes: const [], areaMm2: area),
+      ],
+      params: params,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
+    );
+    final newItem = StudioItem(
+      baseObject: newObj,
+      threadBrand: swatch.brand,
+      threadCode: swatch.code,
+      threadName: swatch.name,
+      fabricPresetId: sampled?.fabricPresetId ?? _activeFabricPresetId,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
+    );
+
+    _pushUndo();
+    if (!hasExisting) {
+      final b = objectBounds(newObj);
+      _baseWidthMm = math.max(1.0, b.maxX - b.minX);
+      _baseHeightMm = math.max(1.0, b.maxY - b.minY);
+      _baseCenterX = (b.minX + b.maxX) * 0.5;
+      _baseCenterY = (b.minY + b.maxY) * 0.5;
+      _targetWidthMm = _baseWidthMm;
+      _targetHeightMm = _baseHeightMm;
+      _rotationDeg = 0.0;
+      _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
+      _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
+      _items = [newItem];
+    } else {
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _items = [..._items, newItem];
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    }
+
+    _selectedObjectIds = {newObj.id};
+    _selectedNodeHandle = null;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Carves geometry along a dragged circular brush stroke (`brushDesignMm`)
+  /// from unlocked visible selected items (or all unlocked visible items
+  /// overlapping the brush stroke if nothing is selected).
+  Future<int> applyPathEraserStroke(
+    List<Point2D> brushDesignMm, {
+    double? radiusMm,
+  }) async {
+    if (brushDesignMm.isEmpty) return 0;
+    final rDesign = (radiusMm ?? _pathEraserRadiusMm).clamp(0.5, 10.0);
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final avgScale = ((sx + sy) * 0.5).abs();
+    final baseRadius = rDesign / math.max(1e-4, avgScale);
+    final baseBrush =
+        brushDesignMm.map(_designToBasePoint).toList(growable: false);
+
+    // Compute brush bbox in base space for quick rejection.
+    var bMinX = double.infinity;
+    var bMinY = double.infinity;
+    var bMaxX = double.negativeInfinity;
+    var bMaxY = double.negativeInfinity;
+    for (final p in baseBrush) {
+      if (p.x < bMinX) bMinX = p.x;
+      if (p.y < bMinY) bMinY = p.y;
+      if (p.x > bMaxX) bMaxX = p.x;
+      if (p.y > bMaxY) bMaxY = p.y;
+    }
+    bMinX -= baseRadius;
+    bMinY -= baseRadius;
+    bMaxX += baseRadius;
+    bMaxY += baseRadius;
+
+    final pool = (_selectedObjectIds.isNotEmpty
+            ? _items.where(
+                (i) =>
+                    !i.excluded &&
+                    !i.locked &&
+                    i.visible &&
+                    _selectedObjectIds.contains(i.id) &&
+                    i.baseObject.polygons.isNotEmpty,
+              )
+            : _items.where(
+                (i) =>
+                    !i.excluded &&
+                    !i.locked &&
+                    i.visible &&
+                    i.baseObject.polygons.isNotEmpty,
+              ))
+        .where((i) {
+      final ob = objectBounds(i.baseObject);
+      return !(ob.maxX < bMinX ||
+          ob.minX > bMaxX ||
+          ob.maxY < bMinY ||
+          ob.minY > bMaxY);
+    }).toList(growable: false);
+    if (pool.isEmpty) return 0;
+
+    // Build cutter polygon for closed shapes.
+    List<Polygon2D> cutter;
+    try {
+      if (baseBrush.length == 1) {
+        final c = baseBrush.first;
+        final ring = buildEllipseRing(
+          c.x - baseRadius,
+          c.y - baseRadius,
+          c.x + baseRadius,
+          c.y + baseRadius,
+          segments: 24,
+        );
+        cutter = [
+          Polygon2D(
+            outer: ring,
+            holes: const [],
+            areaMm2: computeRingAreaMm2(ring),
+          ),
+        ];
+      } else {
+        cutter = await engine.offsetPolygons(
+          polygons: [
+            Polygon2D(outer: baseBrush, holes: const [], areaMm2: -1.0),
+          ],
+          deltaMm: baseRadius,
+        );
+      }
+      if (_disposed || cutter.isEmpty) return 0;
+
+      final replacements = <String, List<Polygon2D>>{};
+      final fullyErased = <String>{};
+
+      for (final item in pool) {
+        final closedPolys = item.baseObject.polygons
+            .where((p) => !isOpenPolygon(p))
+            .toList(growable: false);
+        final openPolys = item.baseObject.polygons
+            .where(isOpenPolygon)
+            .toList(growable: false);
+        final nextPolys = <Polygon2D>[];
+        var changed = false;
+
+        if (closedPolys.isNotEmpty) {
+          final carved = await engine.booleanPolygons(
+            subject: closedPolys,
+            clip: cutter,
+            op: BooleanOpKind.difference,
+          );
+          if (_disposed) return 0;
+          final beforeArea = closedPolys.fold<double>(
+            0.0,
+            (sum, p) => sum + p.areaMm2.abs(),
+          );
+          final afterArea = carved.fold<double>(
+            0.0,
+            (sum, p) => sum + p.areaMm2.abs(),
+          );
+          if ((afterArea - beforeArea).abs() > 0.01) {
+            changed = true;
+          }
+          nextPolys.addAll(carved);
+        }
+
+        for (final op in openPolys) {
+          final pieces =
+              eraseOpenPolylineWithBrush(op.outer, baseBrush, baseRadius);
+          if (pieces.length != 1 || pieces.first.length != op.outer.length) {
+            changed = true;
+          }
+          for (final piece in pieces) {
+            nextPolys.add(
+              Polygon2D(outer: piece, holes: const [], areaMm2: -1.0),
+            );
+          }
+        }
+
+        if (!changed) continue;
+        if (nextPolys.isEmpty) {
+          fullyErased.add(item.id);
+        } else {
+          replacements[item.id] = nextPolys;
+        }
+      }
+
+      if (replacements.isEmpty && fullyErased.isEmpty) return 0;
+
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _pushUndo();
+      final nextItems = <StudioItem>[];
+      final touchedIds = <String>{};
+      for (final item in _items) {
+        if (fullyErased.contains(item.id)) {
+          nextItems.add(item.copyWith(excluded: true));
+          continue;
+        }
+        final nextPolys = replacements[item.id];
+        if (nextPolys == null) {
+          nextItems.add(item);
+          continue;
+        }
+        touchedIds.add(item.id);
+        // Split open polylines into separate editable items if carved into multiple.
+        final allOpen = nextPolys.every(isOpenPolygon);
+        if (allOpen && nextPolys.length > 1) {
+          for (final p in nextPolys) {
+            final newId = 'manual_${++_manualIdCounter}';
+            nextItems.add(
+              item.copyWith(
+                baseObject: copyStudioObject(
+                  item.baseObject,
+                  id: newId,
+                  polygons: [p],
+                  satinRails: null,
+                ),
+                bezierPath: null,
+                textMeta: null,
+              ),
+            );
+            touchedIds.add(newId);
+          }
+          touchedIds.remove(item.id);
+        } else {
+          nextItems.add(
+            item.copyWith(
+              baseObject: copyStudioObject(
+                item.baseObject,
+                polygons: nextPolys,
+                satinRails: null,
+              ),
+              bezierPath: null,
+              textMeta: null,
+            ),
+          );
+        }
+      }
+
+      _items = nextItems;
+      _selectedNodeHandle = null;
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      _scheduleRegenerate(immediate: true);
+      return replacements.length + fullyErased.length;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return 0;
+    }
+  }
+
+  /// Converts unlocked selected strokes (or open paths) into closed filled
+  /// outline polygons via Rust `cavalier_contours`.
+  Future<int> expandSelectedStrokes() async {
+    final targets = _items
+        .where(
+          (i) =>
+              !i.excluded &&
+              !i.locked &&
+              _selectedObjectIds.contains(i.id) &&
+              i.baseObject.polygons.isNotEmpty &&
+              (i.hasStroke || i.baseObject.polygons.any(isOpenPolygon)),
+        )
+        .toList(growable: false);
+    if (targets.isEmpty) return 0;
+
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final avgScale = ((sx + sy) * 0.5).abs();
+
+    final expandedMap = <String, List<Polygon2D>>{};
+    try {
+      for (final item in targets) {
+        final wDesign = item.strokeWidthMm > 0 ? item.strokeWidthMm : 0.8;
+        final wBase = wDesign / math.max(1e-4, avgScale);
+        final polys = await engine.expandStrokePolygons(
+          polygons: item.baseObject.polygons,
+          strokeWidthMm: wBase,
+        );
+        if (_disposed) return 0;
+        if (polys.isNotEmpty) {
+          expandedMap[item.id] = polys;
+        }
+      }
+      if (expandedMap.isEmpty) return 0;
+
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _pushUndo();
+      final nextItems = <StudioItem>[];
+      final newSelectedIds = <String>{};
+
+      for (final item in _items) {
+        final polys = expandedMap[item.id];
+        if (polys == null) {
+          nextItems.add(item);
+          continue;
+        }
+        final strokeSwatch = item.strokeColorIndex != null
+            ? ThreadSwatch.fromBrother(
+                BrotherPalette.byIndex(item.strokeColorIndex!),
+              )
+            : item.threadSwatch;
+        final hasClosedFill =
+            item.hasFill && item.baseObject.polygons.any((p) => !isOpenPolygon(p));
+        if (hasClosedFill) {
+          // Keep original fill-only shape and add expanded stroke right above.
+          final cleanedOrig = item.copyWith(
+            strokeColorIndex: null,
+            strokeWidthMm: 0.0,
+            baseObject: copyStudioObject(
+              item.baseObject,
+              strokeColorIndex: null,
+              strokeWidthMm: 0.0,
+            ),
+          );
+          final newId = 'manual_${++_manualIdCounter}';
+          final expandedItem = StudioItem(
+            baseObject: copyStudioObject(
+              item.baseObject,
+              id: newId,
+              brotherIndex: strokeSwatch.brotherFallbackIndex,
+              brotherName: strokeSwatch.name,
+              colorR: strokeSwatch.r,
+              colorG: strokeSwatch.g,
+              colorB: strokeSwatch.b,
+              stitchType: StitchType.tatamiFill,
+              polygons: polys,
+              satinRails: null,
+              hasFill: true,
+              strokeColorIndex: null,
+              strokeWidthMm: 0.0,
+            ),
+            threadBrand: strokeSwatch.brand,
+            threadCode: strokeSwatch.code,
+            threadName: strokeSwatch.name,
+            fabricPresetId: item.fabricPresetId,
+            hasFill: true,
+            strokeColorIndex: null,
+            strokeWidthMm: 0.0,
+          );
+          nextItems.add(cleanedOrig);
+          nextItems.add(expandedItem);
+          newSelectedIds.add(newId);
+        } else {
+          // Replace stroke-only / open shape with closed filled outline.
+          final replaced = StudioItem(
+            baseObject: copyStudioObject(
+              item.baseObject,
+              brotherIndex: strokeSwatch.brotherFallbackIndex,
+              brotherName: strokeSwatch.name,
+              colorR: strokeSwatch.r,
+              colorG: strokeSwatch.g,
+              colorB: strokeSwatch.b,
+              stitchType: StitchType.tatamiFill,
+              polygons: polys,
+              satinRails: null,
+              hasFill: true,
+              strokeColorIndex: null,
+              strokeWidthMm: 0.0,
+            ),
+            groupId: item.groupId,
+            threadBrand: strokeSwatch.brand,
+            threadCode: strokeSwatch.code,
+            threadName: strokeSwatch.name,
+            fabricPresetId: item.fabricPresetId,
+            hasFill: true,
+            strokeColorIndex: null,
+            strokeWidthMm: 0.0,
+          );
+          nextItems.add(replaced);
+          newSelectedIds.add(item.id);
+        }
+      }
+
+      _items = nextItems;
+      _selectedObjectIds = newSelectedIds;
+      _selectedNodeHandle = null;
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      _scheduleRegenerate(immediate: true);
+      return expandedMap.length;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return 0;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1833,6 +2598,98 @@ class StudioController extends ChangeNotifier {
       }
       _items = nextItems;
       _selectedObjectIds = {mergedObj.id};
+      _selectedNodeHandle = null;
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      _scheduleRegenerate(immediate: true);
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return false;
+    }
+  }
+
+  /// Applies a multi-layer Pathfinder operation (`Divide`, `Trim`, or `Merge`)
+  /// across 2+ unlocked selected closed-polygon items in Z-order.
+  Future<bool> applyPathfinderOp(PathfinderOpKind op) async {
+    final targets = _items
+        .where(
+          (i) =>
+              !i.excluded &&
+              !i.locked &&
+              _selectedObjectIds.contains(i.id) &&
+              i.baseObject.polygons.any((p) => !isOpenPolygon(p)),
+        )
+        .toList(growable: false);
+    if (targets.length < 2) return false;
+
+    try {
+      final layers = targets
+          .map(
+            (t) => PathfinderLayerInput(
+              colorKey: t.argb & 0x00FFFFFF,
+              polygons: t.baseObject.polygons
+                  .where((p) => !isOpenPolygon(p))
+                  .toList(growable: false),
+            ),
+          )
+          .toList(growable: false);
+      final pieces = await engine.pathfinderPolygons(layers: layers, op: op);
+      if (_disposed || pieces.isEmpty) return false;
+
+      final targetIds = targets.map((t) => t.id).toSet();
+      final firstId = targets.first.id;
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+      _pushUndo();
+      final createdItems = <StudioItem>[];
+      final newSelectedIds = <String>{};
+      for (final piece in pieces) {
+        if (piece.polygons.isEmpty) continue;
+        final srcIdx = piece.sourceIndex.clamp(0, targets.length - 1);
+        final src = targets[srcIdx];
+        final newId = 'manual_${++_manualIdCounter}';
+        createdItems.add(
+          src.copyWith(
+            baseObject: copyStudioObject(
+              src.baseObject,
+              id: newId,
+              isDarkOutline: false,
+              stitchType: src.stitchType == StitchType.tatamiWithOutline
+                  ? StitchType.tatamiWithOutline
+                  : StitchType.tatamiFill,
+              polygons: piece.polygons,
+              satinRails: null,
+            ),
+            bezierPath: null,
+            textMeta: null,
+            locked: false,
+            excluded: false,
+          ),
+        );
+        newSelectedIds.add(newId);
+      }
+      if (createdItems.isEmpty) return false;
+
+      final nextItems = <StudioItem>[];
+      var inserted = false;
+      for (final item in _items) {
+        if (item.id == firstId) {
+          nextItems.addAll(createdItems);
+          inserted = true;
+        } else if (!targetIds.contains(item.id)) {
+          nextItems.add(item);
+        }
+      }
+      if (!inserted) nextItems.addAll(createdItems);
+
+      _items = nextItems;
+      _selectedObjectIds = newSelectedIds;
       _selectedNodeHandle = null;
       _rebuildTransformedObjects();
       final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
@@ -2455,6 +3312,354 @@ class StudioController extends ChangeNotifier {
     return deleteNodeVertex(ref);
   }
 
+  /// Returns `true` when the currently selected node can break/split its path.
+  bool canBreakSelectedNode() {
+    final ref = _selectedNodeHandle;
+    if (ref == null) return false;
+    final idx = _items.indexWhere((i) => i.id == ref.objectId);
+    if (idx < 0 || _items[idx].excluded || _items[idx].locked) return false;
+    final item = _items[idx];
+    if (ref.target == NodeHandleTarget.bezierAnchor) {
+      final bp = item.bezierPath;
+      if (bp == null || ref.pointIndex < 0 || ref.pointIndex >= bp.anchors.length) {
+        return false;
+      }
+      return bp.closed
+          ? bp.anchors.length >= 3
+          : (ref.pointIndex > 0 && ref.pointIndex < bp.anchors.length - 1);
+    }
+    if (ref.target == NodeHandleTarget.outer) {
+      if (ref.polygonIndex < 0 || ref.polygonIndex >= item.baseObject.polygons.length) {
+        return false;
+      }
+      final poly = item.baseObject.polygons[ref.polygonIndex];
+      final open = isOpenPolygon(poly);
+      if (ref.pointIndex < 0 || ref.pointIndex >= poly.outer.length) return false;
+      return open
+          ? (ref.pointIndex > 0 && ref.pointIndex < poly.outer.length - 1)
+          : poly.outer.length >= 3;
+    }
+    return false;
+  }
+
+  /// Breaks a closed path open at the selected node, or splits an open path
+  /// into two open objects at the selected interior node.
+  bool breakPathAtSelectedNode() {
+    if (!canBreakSelectedNode()) return false;
+    final ref = _selectedNodeHandle!;
+    final idx = _items.indexWhere((i) => i.id == ref.objectId);
+    final item = _items[idx];
+    final strokeW = item.strokeWidthMm > 0 ? item.strokeWidthMm : 0.8;
+    final strokeIdx = item.strokeColorIndex ?? item.brotherIndex;
+
+    _pushUndo();
+    final nextItems = <StudioItem>[];
+    final newSelectedIds = <String>{};
+
+    for (var i = 0; i < _items.length; i++) {
+      if (i != idx) {
+        nextItems.add(_items[i]);
+        continue;
+      }
+
+      if (ref.target == NodeHandleTarget.bezierAnchor) {
+        final bp = item.bezierPath!;
+        final k = ref.pointIndex;
+        if (bp.closed) {
+          final rotated = [
+            ...bp.anchors.sublist(k),
+            ...bp.anchors.sublist(0, k),
+            bp.anchors[k],
+          ];
+          final nextBp = StudioBezierPath(anchors: rotated, closed: false);
+          final flat = flattenBezierPath(nextBp, toleranceMm: 0.08);
+          nextItems.add(
+            item.copyWith(
+              bezierPath: nextBp,
+              rectMeta: null,
+              hasFill: false,
+              strokeColorIndex: strokeIdx,
+              strokeWidthMm: strokeW,
+              baseObject: copyStudioObject(
+                item.baseObject,
+                stitchType: StitchType.runningStitch,
+                polygons: [Polygon2D(outer: flat, holes: const [], areaMm2: -1.0)],
+                hasFill: false,
+                strokeColorIndex: strokeIdx,
+                strokeWidthMm: strokeW,
+              ),
+            ),
+          );
+          newSelectedIds.add(item.id);
+        } else {
+          final a1 = bp.anchors.sublist(0, k + 1);
+          final a2 = bp.anchors.sublist(k);
+          for (final anchors in [a1, a2]) {
+            final nextBp = StudioBezierPath(anchors: anchors, closed: false);
+            final flat = flattenBezierPath(nextBp, toleranceMm: 0.08);
+            final newId = 'manual_${++_manualIdCounter}';
+            nextItems.add(
+              item.copyWith(
+                bezierPath: nextBp,
+                rectMeta: null,
+                hasFill: false,
+                strokeColorIndex: strokeIdx,
+                strokeWidthMm: strokeW,
+                baseObject: copyStudioObject(
+                  item.baseObject,
+                  id: newId,
+                  stitchType: StitchType.runningStitch,
+                  polygons: [Polygon2D(outer: flat, holes: const [], areaMm2: -1.0)],
+                  hasFill: false,
+                  strokeColorIndex: strokeIdx,
+                  strokeWidthMm: strokeW,
+                ),
+              ),
+            );
+            newSelectedIds.add(newId);
+          }
+        }
+      } else {
+        final poly = item.baseObject.polygons[ref.polygonIndex];
+        final k = ref.pointIndex;
+        if (!isOpenPolygon(poly)) {
+          final rotated = [
+            ...poly.outer.sublist(k),
+            ...poly.outer.sublist(0, k),
+            poly.outer[k],
+          ];
+          nextItems.add(
+            item.copyWith(
+              bezierPath: null,
+              rectMeta: null,
+              hasFill: false,
+              strokeColorIndex: strokeIdx,
+              strokeWidthMm: strokeW,
+              baseObject: copyStudioObject(
+                item.baseObject,
+                stitchType: StitchType.runningStitch,
+                polygons: [Polygon2D(outer: rotated, holes: const [], areaMm2: -1.0)],
+                hasFill: false,
+                strokeColorIndex: strokeIdx,
+                strokeWidthMm: strokeW,
+              ),
+            ),
+          );
+          newSelectedIds.add(item.id);
+        } else {
+          final p1 = poly.outer.sublist(0, k + 1);
+          final p2 = poly.outer.sublist(k);
+          for (final piece in [p1, p2]) {
+            final newId = 'manual_${++_manualIdCounter}';
+            nextItems.add(
+              item.copyWith(
+                bezierPath: null,
+                rectMeta: null,
+                hasFill: false,
+                strokeColorIndex: strokeIdx,
+                strokeWidthMm: strokeW,
+                baseObject: copyStudioObject(
+                  item.baseObject,
+                  id: newId,
+                  stitchType: StitchType.runningStitch,
+                  polygons: [Polygon2D(outer: piece, holes: const [], areaMm2: -1.0)],
+                  hasFill: false,
+                  strokeColorIndex: strokeIdx,
+                  strokeWidthMm: strokeW,
+                ),
+              ),
+            );
+            newSelectedIds.add(newId);
+          }
+        }
+      }
+    }
+
+    _items = nextItems;
+    _selectedObjectIds = newSelectedIds;
+    _selectedNodeHandle = null;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Returns `true` when 1 unlocked open path can be closed, or 2 unlocked
+  /// open paths can be joined at their closest endpoints.
+  bool get canJoinNodes {
+    final unlocked = selectedItems.where((i) => !i.locked).toList();
+    if (unlocked.length == 1) {
+      final item = unlocked.first;
+      if (item.bezierPath != null) {
+        return !item.bezierPath!.closed && item.bezierPath!.anchors.length >= 2;
+      }
+      return item.baseObject.polygons.length == 1 &&
+          isOpenPolygon(item.baseObject.polygons.first) &&
+          item.baseObject.polygons.first.outer.length >= 3;
+    }
+    if (unlocked.length == 2) {
+      bool isOpenItem(StudioItem it) =>
+          (it.bezierPath != null &&
+              !it.bezierPath!.closed &&
+              it.bezierPath!.anchors.length >= 2) ||
+          (it.baseObject.polygons.length == 1 &&
+              isOpenPolygon(it.baseObject.polygons.first) &&
+              it.baseObject.polygons.first.outer.length >= 2);
+      return isOpenItem(unlocked[0]) && isOpenItem(unlocked[1]);
+    }
+    return false;
+  }
+
+  /// Closes a single selected open path, or joins two selected open paths at
+  /// their closest endpoints (`Ctrl+J`).
+  bool joinSelectedPathsOrEndpoints() {
+    if (!canJoinNodes) return false;
+    final unlocked = selectedItems.where((i) => !i.locked).toList();
+
+    if (unlocked.length == 1) {
+      final item = unlocked.first;
+      _pushUndo();
+      if (item.bezierPath != null) {
+        final closedBp = item.bezierPath!.copyWith(closed: true);
+        final flat = flattenBezierPath(closedBp, toleranceMm: 0.08);
+        final area = math.max(0.05, computeRingAreaMm2(flat));
+        _items = _items.map((it) {
+          if (it.id != item.id) return it;
+          return it.copyWith(
+            bezierPath: closedBp,
+            rectMeta: null,
+            hasFill: true,
+            baseObject: copyStudioObject(
+              it.baseObject,
+              stitchType: StitchType.tatamiFill,
+              polygons: [Polygon2D(outer: flat, holes: const [], areaMm2: area)],
+              hasFill: true,
+            ),
+          );
+        }).toList();
+      } else {
+        final pts = item.baseObject.polygons.first.outer;
+        final area = math.max(0.05, computeRingAreaMm2(pts));
+        _items = _items.map((it) {
+          if (it.id != item.id) return it;
+          return it.copyWith(
+            rectMeta: null,
+            hasFill: true,
+            baseObject: copyStudioObject(
+              it.baseObject,
+              stitchType: StitchType.tatamiFill,
+              polygons: [Polygon2D(outer: pts, holes: const [], areaMm2: area)],
+              hasFill: true,
+            ),
+          );
+        }).toList();
+      }
+      _selectedNodeHandle = null;
+      _scheduleRegenerate(immediate: true);
+      return true;
+    }
+
+    // Two open paths: orient & join at closest endpoint pair.
+    final a = unlocked[0];
+    final b = unlocked[1];
+    double d2(Point2D p, Point2D q) =>
+        (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y);
+
+    final bothBezier = a.bezierPath != null && b.bezierPath != null;
+    final aStart = bothBezier
+        ? a.bezierPath!.anchors.first.position
+        : a.baseObject.polygons.first.outer.first;
+    final aEnd = bothBezier
+        ? a.bezierPath!.anchors.last.position
+        : a.baseObject.polygons.first.outer.last;
+    final bStart = bothBezier
+        ? b.bezierPath!.anchors.first.position
+        : b.baseObject.polygons.first.outer.first;
+    final bEnd = bothBezier
+        ? b.bezierPath!.anchors.last.position
+        : b.baseObject.polygons.first.outer.last;
+
+    // 0: A.end -> B.start, 1: A.end -> B.end, 2: A.start -> B.start, 3: A.start -> B.end
+    final dists = [
+      d2(aEnd, bStart),
+      d2(aEnd, bEnd),
+      d2(aStart, bStart),
+      d2(aStart, bEnd),
+    ];
+    var best = 0;
+    for (var i = 1; i < 4; i++) {
+      if (dists[i] < dists[best]) best = i;
+    }
+
+    final reverseA = best == 2 || best == 3;
+    final reverseB = best == 1 || best == 3;
+
+    _pushUndo();
+    StudioItem joined;
+    if (bothBezier) {
+      BezierAnchor flipA(BezierAnchor an) => BezierAnchor(
+            position: an.position,
+            inHandle: an.outHandle,
+            outHandle: an.inHandle,
+            mode: an.mode,
+          );
+      final listA = reverseA
+          ? a.bezierPath!.anchors.reversed.map(flipA).toList()
+          : List<BezierAnchor>.from(a.bezierPath!.anchors);
+      final listB = reverseB
+          ? b.bezierPath!.anchors.reversed.map(flipA).toList()
+          : List<BezierAnchor>.from(b.bezierPath!.anchors);
+      if (d2(listA.last.position, listB.first.position) < 1e-4) {
+        listB.removeAt(0);
+      }
+      final mergedBp = StudioBezierPath(
+        anchors: [...listA, ...listB],
+        closed: false,
+      );
+      final flat = flattenBezierPath(mergedBp, toleranceMm: 0.08);
+      joined = a.copyWith(
+        bezierPath: mergedBp,
+        rectMeta: null,
+        baseObject: copyStudioObject(
+          a.baseObject,
+          polygons: [Polygon2D(outer: flat, holes: const [], areaMm2: -1.0)],
+        ),
+      );
+    } else {
+      final listA = reverseA
+          ? a.baseObject.polygons.first.outer.reversed.toList()
+          : List<Point2D>.from(a.baseObject.polygons.first.outer);
+      final listB = reverseB
+          ? b.baseObject.polygons.first.outer.reversed.toList()
+          : List<Point2D>.from(b.baseObject.polygons.first.outer);
+      if (d2(listA.last, listB.first) < 1e-4) {
+        listB.removeAt(0);
+      }
+      joined = a.copyWith(
+        bezierPath: null,
+        rectMeta: null,
+        baseObject: copyStudioObject(
+          a.baseObject,
+          polygons: [
+            Polygon2D(outer: [...listA, ...listB], holes: const [], areaMm2: -1.0),
+          ],
+        ),
+      );
+    }
+
+    final nextItems = <StudioItem>[];
+    for (final it in _items) {
+      if (it.id == a.id) {
+        nextItems.add(joined);
+      } else if (it.id != b.id) {
+        nextItems.add(it);
+      }
+    }
+    _items = nextItems;
+    _selectedObjectIds = {joined.id};
+    _selectedNodeHandle = null;
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
   void endNodeDrag() {
     if (!_isDraggingNode) return;
     _isDraggingNode = false;
@@ -2673,6 +3878,8 @@ class StudioController extends ChangeNotifier {
     _genNonce++;
     _isBusy = false;
     _isTranslatingObjects = true;
+    _translateAccumBaseDx = 0.0;
+    _translateAccumBaseDy = 0.0;
 
     final targets = _transformedActiveObjects
         .where((o) => targetIds.contains(o.id))
@@ -2711,6 +3918,8 @@ class StudioController extends ChangeNotifier {
     final safeSy = sy.abs() < 1e-6 ? 1.0 : sy;
     final baseDx = (dxDesignMm * cosA - dyDesignMm * sinA) / safeSx;
     final baseDy = (dxDesignMm * sinA + dyDesignMm * cosA) / safeSy;
+    _translateAccumBaseDx += baseDx;
+    _translateAccumBaseDy += baseDy;
 
     final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
     final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
@@ -2723,6 +3932,7 @@ class StudioController extends ChangeNotifier {
             ? null
             : translateBezierPath(item.bezierPath!, baseDx, baseDy),
         textMeta: item.textMeta?.translate(baseDx, baseDy),
+        rectMeta: item.rectMeta?.translate(baseDx, baseDy),
       );
     }).toList();
 
@@ -2739,6 +3949,16 @@ class StudioController extends ChangeNotifier {
     if (!_isTranslatingObjects) return;
     _isTranslatingObjects = false;
     _translateDragOriginCenterHoopMm = null;
+    if (_translateAccumBaseDx.abs() > 1e-3 ||
+        _translateAccumBaseDy.abs() > 1e-3) {
+      _lastTransform = LastTransformRecord(
+        kind: LastTransformKind.translate,
+        dx: _translateAccumBaseDx,
+        dy: _translateAccumBaseDy,
+      );
+    }
+    _translateAccumBaseDx = 0.0;
+    _translateAccumBaseDy = 0.0;
     _scheduleRegenerate(immediate: true);
   }
 
@@ -2813,6 +4033,293 @@ class StudioController extends ChangeNotifier {
     _selectedObjectIds = ids;
     _selectedNodeHandle = null;
     _safeNotify();
+  }
+
+  /// Selects all active objects sharing the same thread color (brand + code,
+  /// or Brother index + RGB) with any currently selected object.
+  int selectSameColor() {
+    final sel = selectedItems;
+    if (sel.isEmpty) return 0;
+    final matchKeys = sel
+        .map((i) => (i.threadBrand, i.effectiveThreadCode))
+        .toSet();
+    final brotherFallbackKeys = sel
+        .where((i) => i.threadBrand == ThreadBrand.brother)
+        .map((i) => (i.brotherIndex, i.colorR, i.colorG, i.colorB))
+        .toSet();
+    final matched = <String>{};
+    for (final item in activeItems) {
+      final key = (item.threadBrand, item.effectiveThreadCode);
+      if (matchKeys.contains(key) ||
+          (item.threadBrand == ThreadBrand.brother &&
+              brotherFallbackKeys.contains(
+                (item.brotherIndex, item.colorR, item.colorG, item.colorB),
+              ))) {
+        matched.add(item.id);
+      }
+    }
+    if (matched.isEmpty) return 0;
+    _selectedObjectIds = matched;
+    _selectedNodeHandle = null;
+    _safeNotify();
+    return matched.length;
+  }
+
+  /// Selects all active objects sharing the same [StitchType] as any currently
+  /// selected object.
+  int selectSameStitchType() {
+    final sel = selectedItems;
+    if (sel.isEmpty) return 0;
+    final types = sel.map((i) => i.stitchType).toSet();
+    final matched = activeItems
+        .where((i) => types.contains(i.stitchType))
+        .map((i) => i.id)
+        .toSet();
+    if (matched.isEmpty) return 0;
+    _selectedObjectIds = matched;
+    _selectedNodeHandle = null;
+    _safeNotify();
+    return matched.length;
+  }
+
+  StudioItem _itemToDesignSpace(StudioItem item) {
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final xformedObj = transformStudioObject(
+      item.baseObject,
+      centerX: _baseCenterX,
+      centerY: _baseCenterY,
+      scaleX: sx,
+      scaleY: sy,
+      rotationDeg: _rotationDeg,
+    );
+    final xformedBezier = item.bezierPath == null
+        ? null
+        : transformBezierPath(
+            item.bezierPath!,
+            centerX: _baseCenterX,
+            centerY: _baseCenterY,
+            scaleX: sx,
+            scaleY: sy,
+            rotationDeg: _rotationDeg,
+          );
+    StudioTextMeta? xformedText = item.textMeta;
+    if (xformedText != null &&
+        ((sx - 1.0).abs() > 1e-6 ||
+            (sy - 1.0).abs() > 1e-6 ||
+            _rotationDeg.abs() > 1e-6)) {
+      final rad = _rotationDeg * math.pi / 180.0;
+      final cosA = math.cos(rad);
+      final sinA = math.sin(rad);
+      final px = (xformedText.originX - _baseCenterX) * sx;
+      final py = (xformedText.originY - _baseCenterY) * sy;
+      xformedText = xformedText.copyWith(
+        originX: _baseCenterX + px * cosA - py * sinA,
+        originY: _baseCenterY + px * sinA + py * cosA,
+      );
+    }
+    return item.copyWith(
+      baseObject: xformedObj,
+      bezierPath: xformedBezier,
+      textMeta: xformedText,
+      locked: false,
+      excluded: false,
+    );
+  }
+
+  /// Copies selected active objects into the cross-tab internal clipboard in
+  /// design-mm space.
+  int copySelectedObjects() {
+    final targets = selectedItems;
+    if (targets.isEmpty) return 0;
+    final copied = targets.map(_itemToDesignSpace).toList(growable: false);
+    StudioClipboard.instance.setItems(copied);
+    return copied.length;
+  }
+
+  /// Copies unlocked selected objects into the internal clipboard and removes
+  /// them from the active document (Undo-able).
+  int cutSelectedObjects() {
+    final unlocked = selectedItems.where((i) => !i.locked).toList(growable: false);
+    if (unlocked.isEmpty) return 0;
+    final copied = unlocked.map(_itemToDesignSpace).toList(growable: false);
+    StudioClipboard.instance.setItems(copied);
+    excludeObjects(unlocked.map((i) => i.id).toSet());
+    return copied.length;
+  }
+
+  /// Pastes objects from the cross-tab internal clipboard. When [inPlace] is
+  /// `false`, shifts by a cumulative `+offsetMm` diagonal offset clamped inside
+  /// the active hoop.
+  int pasteFromClipboard({bool inPlace = false, double offsetMm = 3.0}) {
+    final clipItems = StudioClipboard.instance.items;
+    if (clipItems.isEmpty) return 0;
+
+    final hasExisting = _items.isNotEmpty;
+    final rawOffset = inPlace
+        ? 0.0
+        : offsetMm * (StudioClipboard.instance.pasteCount + 1);
+
+    final clipBounds = computeObjectsBounds(
+      clipItems.map((i) => i.baseObject).toList(growable: false),
+    );
+    final oldCx = hasExisting
+        ? (_activeBounds.minX + _activeBounds.maxX) * 0.5
+        : (clipBounds.minX + clipBounds.maxX) * 0.5;
+    final oldCy = hasExisting
+        ? (_activeBounds.minY + _activeBounds.maxY) * 0.5
+        : (clipBounds.minY + clipBounds.maxY) * 0.5;
+
+    double clampShift(double minV, double maxV, double halfHoop, double shift) {
+      if (shift.abs() < 1e-6) return 0.0;
+      if (maxV + shift <= halfHoop && minV + shift >= -halfHoop) return shift;
+      if (halfHoop - maxV >= 0.5) return math.min(shift, halfHoop - maxV);
+      if (minV - shift.abs() >= -halfHoop) return -shift.abs();
+      return (halfHoop - maxV).clamp(-shift.abs(), shift.abs());
+    }
+
+    final minXHoop = clipBounds.minX - oldCx + (hasExisting ? _offsetXMm : 0.0);
+    final maxXHoop = clipBounds.maxX - oldCx + (hasExisting ? _offsetXMm : 0.0);
+    final minYHoop = clipBounds.minY - oldCy + (hasExisting ? _offsetYMm : 0.0);
+    final maxYHoop = clipBounds.maxY - oldCy + (hasExisting ? _offsetYMm : 0.0);
+
+    final dxDesignMm = inPlace
+        ? 0.0
+        : clampShift(minXHoop, maxXHoop, _machinePreset.hoopWidthMm * 0.5, rawOffset);
+    final dyDesignMm = inPlace
+        ? 0.0
+        : clampShift(minYHoop, maxYHoop, _machinePreset.hoopHeightMm * 0.5, rawOffset);
+
+    final sx = hasExisting && _baseWidthMm > 1e-4
+        ? _targetWidthMm / _baseWidthMm
+        : 1.0;
+    final sy = hasExisting && _baseHeightMm > 1e-4
+        ? _targetHeightMm / _baseHeightMm
+        : 1.0;
+
+    Point2D toBase(Point2D p) {
+      final shifted = Point2D(x: p.x + dxDesignMm, y: p.y + dyDesignMm);
+      return hasExisting
+          ? inverseTransformPoint(
+              shifted,
+              centerX: _baseCenterX,
+              centerY: _baseCenterY,
+              scaleX: sx,
+              scaleY: sy,
+              rotationDeg: _rotationDeg,
+            )
+          : shifted;
+    }
+
+    Polygon2D mapPoly(Polygon2D poly) {
+      final nextOuter = poly.outer.map(toBase).toList(growable: false);
+      final nextHoles = poly.holes
+          .map((h) => Ring2D(points: h.points.map(toBase).toList(growable: false)))
+          .toList(growable: false);
+      double area = poly.areaMm2;
+      if (area >= 0) {
+        final holeA = nextHoles.fold<double>(
+          0.0,
+          (sum, h) => sum + computeRingAreaMm2(h.points),
+        );
+        area = math.max(0.0, computeRingAreaMm2(nextOuter) - holeA);
+      }
+      return Polygon2D(outer: nextOuter, holes: nextHoles, areaMm2: area);
+    }
+
+    _pushUndo();
+    final groupMap = <String, String>{};
+    final created = <StudioItem>[];
+    final createdIds = <String>{};
+
+    for (final item in clipItems) {
+      final newId = 'manual_${++_manualIdCounter}';
+      String? newGroupId;
+      if (item.groupId != null) {
+        newGroupId = groupMap.putIfAbsent(
+          item.groupId!,
+          () => 'G${++_groupCounter}',
+        );
+      }
+      final base = item.baseObject;
+      final sr = base.satinRails;
+      final nextRails = sr == null
+          ? null
+          : SatinRails(
+              railA: sr.railA.map(toBase).toList(growable: false),
+              railB: sr.railB.map(toBase).toList(growable: false),
+              rungs: sr.rungs
+                  .map((r) => Ring2D(points: r.points.map(toBase).toList(growable: false)))
+                  .toList(growable: false),
+              reverseMode: sr.reverseMode,
+            );
+      final nextObj = copyStudioObject(
+        base,
+        id: newId,
+        polygons: base.polygons.map(mapPoly).toList(growable: false),
+        satinRails: nextRails,
+      );
+      final nextBezier = item.bezierPath?.copyWith(
+              anchors: item.bezierPath!.anchors
+                  .map(
+                    (a) => BezierAnchor(
+                      position: toBase(a.position),
+                      inHandle: a.inHandle == null ? null : toBase(a.inHandle!),
+                      outHandle: a.outHandle == null ? null : toBase(a.outHandle!),
+                      mode: a.mode,
+                    ),
+                  )
+                  .toList(growable: false),
+            );
+      final nextText = item.textMeta == null
+          ? null
+          : () {
+              final p = toBase(
+                Point2D(x: item.textMeta!.originX, y: item.textMeta!.originY),
+              );
+              return item.textMeta!.copyWith(originX: p.x, originY: p.y);
+            }();
+      created.add(item.copyWith(
+        baseObject: nextObj,
+        locked: false,
+        excluded: false,
+        groupId: newGroupId,
+        bezierPath: nextBezier,
+        textMeta: nextText,
+      ));
+      createdIds.add(newId);
+    }
+
+    if (!hasExisting) {
+      final b = computeObjectsBounds(
+        created.map((i) => i.baseObject).toList(growable: false),
+      );
+      _baseWidthMm = math.max(1.0, b.maxX - b.minX);
+      _baseHeightMm = math.max(1.0, b.maxY - b.minY);
+      _baseCenterX = (b.minX + b.maxX) * 0.5;
+      _baseCenterY = (b.minY + b.maxY) * 0.5;
+      _targetWidthMm = _baseWidthMm;
+      _targetHeightMm = _baseHeightMm;
+      _rotationDeg = 0.0;
+      _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
+      _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
+      _items = created;
+    } else {
+      _items = [...activeItems, ...created, ...excludedItems];
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    }
+
+    _selectedObjectIds = createdIds;
+    _selectedNodeHandle = null;
+    if (!inPlace) {
+      StudioClipboard.instance.incrementPasteCount();
+    }
+    _scheduleRegenerate(immediate: true);
+    return created.length;
   }
 
   /// Duplicates every unlocked selected object offset by `(+offsetMm, +offsetMm)`
@@ -2918,7 +4425,527 @@ class StudioController extends ChangeNotifier {
     final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
     _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
     _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _lastTransform = LastTransformRecord(
+      kind: LastTransformKind.duplicate,
+      duplicateOffsetMm: offsetMm,
+    );
     _scheduleRegenerate(immediate: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Arrange (Z-Order), Distribute, Per-Object Scale/Rotate/Shear & Repeat
+  // ---------------------------------------------------------------------------
+
+  /// Reorders selected active objects along the Z-stack (`activeItems` index;
+  /// higher index renders on top / sews later).
+  bool arrangeSelectedObjects(ZOrderAction action) {
+    final selIds = _selectedObjectIds;
+    if (selIds.isEmpty) return false;
+    final active = activeItems;
+    if (active.length <= 1) return false;
+    final next = List<StudioItem>.from(active);
+    var changed = false;
+
+    switch (action) {
+      case ZOrderAction.bringToFront:
+        final stay = next.where((i) => !selIds.contains(i.id)).toList();
+        final moving = next.where((i) => selIds.contains(i.id)).toList();
+        final combined = [...stay, ...moving];
+        for (var i = 0; i < next.length; i++) {
+          if (combined[i].id != next[i].id) {
+            changed = true;
+            break;
+          }
+        }
+        if (changed) {
+          next
+            ..clear()
+            ..addAll(combined);
+        }
+      case ZOrderAction.sendToBack:
+        final moving = next.where((i) => selIds.contains(i.id)).toList();
+        final stay = next.where((i) => !selIds.contains(i.id)).toList();
+        final combined = [...moving, ...stay];
+        for (var i = 0; i < next.length; i++) {
+          if (combined[i].id != next[i].id) {
+            changed = true;
+            break;
+          }
+        }
+        if (changed) {
+          next
+            ..clear()
+            ..addAll(combined);
+        }
+      case ZOrderAction.bringForward:
+        for (var i = next.length - 2; i >= 0; i--) {
+          if (selIds.contains(next[i].id) && !selIds.contains(next[i + 1].id)) {
+            final tmp = next[i];
+            next[i] = next[i + 1];
+            next[i + 1] = tmp;
+            changed = true;
+          }
+        }
+      case ZOrderAction.sendBackward:
+        for (var i = 1; i < next.length; i++) {
+          if (selIds.contains(next[i].id) && !selIds.contains(next[i - 1].id)) {
+            final tmp = next[i];
+            next[i] = next[i - 1];
+            next[i - 1] = tmp;
+            changed = true;
+          }
+        }
+    }
+
+    if (!changed) return false;
+    _pushUndo();
+    _items = [...next, ...excludedItems];
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Distributes 3+ unlocked selected objects evenly along X or Y while
+  /// keeping the two outer anchor objects fixed.
+  bool distributeSelectedObjects(VectorDistribution distribution) {
+    final unlocked = selectedItems.where((i) => !i.locked).toList();
+    if (unlocked.length < 3) return false;
+
+    final entries = unlocked.map((item) {
+      final b = objectBounds(item.baseObject);
+      return (
+        item: item,
+        bounds: b,
+        cx: (b.minX + b.maxX) * 0.5,
+        cy: (b.minY + b.maxY) * 0.5,
+        w: b.maxX - b.minX,
+        h: b.maxY - b.minY,
+      );
+    }).toList();
+
+    final deltas = <String, ({double dx, double dy})>{};
+    var anyMoved = false;
+
+    switch (distribution) {
+      case VectorDistribution.horizontalCenters:
+        entries.sort((a, b) => a.cx.compareTo(b.cx));
+        final firstCx = entries.first.cx;
+        final step = (entries.last.cx - firstCx) / (entries.length - 1);
+        for (var i = 1; i < entries.length - 1; i++) {
+          final dx = (firstCx + step * i) - entries[i].cx;
+          if (dx.abs() > 1e-4) anyMoved = true;
+          deltas[entries[i].item.id] = (dx: dx, dy: 0.0);
+        }
+      case VectorDistribution.verticalCenters:
+        entries.sort((a, b) => a.cy.compareTo(b.cy));
+        final firstCy = entries.first.cy;
+        final step = (entries.last.cy - firstCy) / (entries.length - 1);
+        for (var i = 1; i < entries.length - 1; i++) {
+          final dy = (firstCy + step * i) - entries[i].cy;
+          if (dy.abs() > 1e-4) anyMoved = true;
+          deltas[entries[i].item.id] = (dx: 0.0, dy: dy);
+        }
+      case VectorDistribution.horizontalSpacing:
+        entries.sort((a, b) => a.bounds.minX.compareTo(b.bounds.minX));
+        final totalSpan = entries.last.bounds.maxX - entries.first.bounds.minX;
+        final sumWidths = entries.fold<double>(0.0, (s, e) => s + e.w);
+        final gap = (totalSpan - sumWidths) / (entries.length - 1);
+        var cursor = entries.first.bounds.maxX + gap;
+        for (var i = 1; i < entries.length - 1; i++) {
+          final dx = cursor - entries[i].bounds.minX;
+          if (dx.abs() > 1e-4) anyMoved = true;
+          deltas[entries[i].item.id] = (dx: dx, dy: 0.0);
+          cursor += entries[i].w + gap;
+        }
+      case VectorDistribution.verticalSpacing:
+        entries.sort((a, b) => a.bounds.minY.compareTo(b.bounds.minY));
+        final totalSpan = entries.last.bounds.maxY - entries.first.bounds.minY;
+        final sumHeights = entries.fold<double>(0.0, (s, e) => s + e.h);
+        final gap = (totalSpan - sumHeights) / (entries.length - 1);
+        var cursor = entries.first.bounds.maxY + gap;
+        for (var i = 1; i < entries.length - 1; i++) {
+          final dy = cursor - entries[i].bounds.minY;
+          if (dy.abs() > 1e-4) anyMoved = true;
+          deltas[entries[i].item.id] = (dx: 0.0, dy: dy);
+          cursor += entries[i].h + gap;
+        }
+    }
+
+    if (!anyMoved) return false;
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _pushUndo();
+    _items = _items.map((item) {
+      final d = deltas[item.id];
+      if (d == null) return item;
+      return item.copyWith(
+        baseObject: translateStudioObject(item.baseObject, d.dx, d.dy),
+        bezierPath: item.bezierPath == null
+            ? null
+            : translateBezierPath(item.bezierPath!, d.dx, d.dy),
+        textMeta: item.textMeta?.translate(d.dx, d.dy),
+        rectMeta: item.rectMeta?.translate(d.dx, d.dy),
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _scheduleRegenerate(immediate: true);
+    return true;
+  }
+
+  /// Returns the axis-aligned bounding box of unlocked selected objects in
+  /// design-mm space, or `null` if no unlocked objects are selected.
+  Bounds2D? unlockedSelectionBoundsDesignMm() {
+    final unlockedIds = selectedItems
+        .where((i) => !i.locked)
+        .map((i) => i.id)
+        .toSet();
+    if (unlockedIds.isEmpty) return null;
+    final objs = visibleTransformedObjects
+        .where((o) => unlockedIds.contains(o.id))
+        .toList(growable: false);
+    if (objs.isEmpty) return null;
+    return computeObjectsBounds(objs);
+  }
+
+  Point2D _designToBasePoint(Point2D designPt) {
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    return inverseTransformPoint(
+      designPt,
+      centerX: _baseCenterX,
+      centerY: _baseCenterY,
+      scaleX: sx,
+      scaleY: sy,
+      rotationDeg: _rotationDeg,
+    );
+  }
+
+  void beginSelectionTransform({required Point2D pivotDesignMm}) {
+    if (_isTransformingSelection) return;
+    final unlocked = selectedItems.where((i) => !i.locked).toList();
+    if (unlocked.isEmpty) return;
+    _debounceTimer?.cancel();
+    _genNonce++;
+    _isBusy = false;
+    _isTransformingSelection = true;
+    _transformDragStartItems = List<StudioItem>.from(_items);
+    _transformDragPivotBase = _designToBasePoint(pivotDesignMm);
+    _pushUndo();
+  }
+
+  void previewSelectionScale({
+    required double scaleX,
+    required double scaleY,
+  }) {
+    final startItems = _transformDragStartItems;
+    final pivot = _transformDragPivotBase;
+    if (!_isTransformingSelection || startItems == null || pivot == null) {
+      return;
+    }
+    final safeSx = scaleX.clamp(0.05, 20.0);
+    final safeSy = scaleY.clamp(0.05, 20.0);
+    final unlockedIds = startItems
+        .where((i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id))
+        .map((i) => i.id)
+        .toSet();
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    _items = startItems.map((item) {
+      if (!unlockedIds.contains(item.id)) return item;
+      return item.copyWith(
+        baseObject: scaleStudioObject(
+          item.baseObject,
+          pivotX: pivot.x,
+          pivotY: pivot.y,
+          scaleX: safeSx,
+          scaleY: safeSy,
+        ),
+        bezierPath: item.bezierPath == null
+            ? null
+            : scaleBezierPath(
+                item.bezierPath!,
+                pivotX: pivot.x,
+                pivotY: pivot.y,
+                scaleX: safeSx,
+                scaleY: safeSy,
+              ),
+        textMeta: null,
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _safeNotify();
+  }
+
+  void previewSelectionRotate({required double angleDeg}) {
+    final startItems = _transformDragStartItems;
+    final pivot = _transformDragPivotBase;
+    if (!_isTransformingSelection || startItems == null || pivot == null) {
+      return;
+    }
+    final unlockedIds = startItems
+        .where((i) => !i.excluded && !i.locked && _selectedObjectIds.contains(i.id))
+        .map((i) => i.id)
+        .toSet();
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    _items = startItems.map((item) {
+      if (!unlockedIds.contains(item.id)) return item;
+      return item.copyWith(
+        baseObject: rotateStudioObject(
+          item.baseObject,
+          pivotX: pivot.x,
+          pivotY: pivot.y,
+          angleDeg: angleDeg,
+        ),
+        bezierPath: item.bezierPath == null
+            ? null
+            : rotateBezierPath(
+                item.bezierPath!,
+                pivotX: pivot.x,
+                pivotY: pivot.y,
+                angleDeg: angleDeg,
+              ),
+        textMeta: null,
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    _safeNotify();
+  }
+
+  void endSelectionTransform({LastTransformRecord? record}) {
+    if (!_isTransformingSelection) return;
+    _isTransformingSelection = false;
+    _transformDragStartItems = null;
+    _transformDragPivotBase = null;
+    if (record != null) {
+      _lastTransform = record;
+    }
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void scaleSelectedObjects({
+    required double scaleX,
+    required double scaleY,
+    bool recordLastTransform = true,
+  }) {
+    final unlocked = selectedItems.where((i) => !i.locked).toList();
+    if (unlocked.isEmpty) return;
+    final safeSx = scaleX.clamp(0.05, 20.0);
+    final safeSy = scaleY.clamp(0.05, 20.0);
+    if ((safeSx - 1.0).abs() < 1e-4 && (safeSy - 1.0).abs() < 1e-4) return;
+    final b = computeObjectsBounds(
+      unlocked.map((i) => i.baseObject).toList(growable: false),
+    );
+    final pivotX = (b.minX + b.maxX) * 0.5;
+    final pivotY = (b.minY + b.maxY) * 0.5;
+    final unlockedIds = unlocked.map((i) => i.id).toSet();
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    _pushUndo();
+    _items = _items.map((item) {
+      if (!unlockedIds.contains(item.id)) return item;
+      return item.copyWith(
+        baseObject: scaleStudioObject(
+          item.baseObject,
+          pivotX: pivotX,
+          pivotY: pivotY,
+          scaleX: safeSx,
+          scaleY: safeSy,
+        ),
+        bezierPath: item.bezierPath == null
+            ? null
+            : scaleBezierPath(
+                item.bezierPath!,
+                pivotX: pivotX,
+                pivotY: pivotY,
+                scaleX: safeSx,
+                scaleY: safeSy,
+              ),
+        textMeta: null,
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    if (recordLastTransform) {
+      _lastTransform = LastTransformRecord(
+        kind: LastTransformKind.scale,
+        scaleX: safeSx,
+        scaleY: safeSy,
+      );
+    }
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void rotateSelectedObjects(
+    double angleDeg, {
+    bool recordLastTransform = true,
+  }) {
+    final unlocked = selectedItems.where((i) => !i.locked).toList();
+    if (unlocked.isEmpty || angleDeg.abs() < 1e-4) return;
+    final b = computeObjectsBounds(
+      unlocked.map((i) => i.baseObject).toList(growable: false),
+    );
+    final pivotX = (b.minX + b.maxX) * 0.5;
+    final pivotY = (b.minY + b.maxY) * 0.5;
+    final unlockedIds = unlocked.map((i) => i.id).toSet();
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    _pushUndo();
+    _items = _items.map((item) {
+      if (!unlockedIds.contains(item.id)) return item;
+      return item.copyWith(
+        baseObject: rotateStudioObject(
+          item.baseObject,
+          pivotX: pivotX,
+          pivotY: pivotY,
+          angleDeg: angleDeg,
+        ),
+        bezierPath: item.bezierPath == null
+            ? null
+            : rotateBezierPath(
+                item.bezierPath!,
+                pivotX: pivotX,
+                pivotY: pivotY,
+                angleDeg: angleDeg,
+              ),
+        textMeta: null,
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    if (recordLastTransform) {
+      _lastTransform = LastTransformRecord(
+        kind: LastTransformKind.rotate,
+        angleDeg: angleDeg,
+      );
+    }
+    _scheduleRegenerate(immediate: true);
+  }
+
+  void shearSelectedObjects({
+    double shearXDeg = 0.0,
+    double shearYDeg = 0.0,
+    bool recordLastTransform = true,
+  }) {
+    final sxDeg = shearXDeg.clamp(-60.0, 60.0);
+    final syDeg = shearYDeg.clamp(-60.0, 60.0);
+    if (sxDeg.abs() < 1e-4 && syDeg.abs() < 1e-4) return;
+    final unlocked = selectedItems.where((i) => !i.locked).toList();
+    if (unlocked.isEmpty) return;
+    final b = computeObjectsBounds(
+      unlocked.map((i) => i.baseObject).toList(growable: false),
+    );
+    final pivotX = (b.minX + b.maxX) * 0.5;
+    final pivotY = (b.minY + b.maxY) * 0.5;
+    final unlockedIds = unlocked.map((i) => i.id).toSet();
+    final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+    _pushUndo();
+    _items = _items.map((item) {
+      if (!unlockedIds.contains(item.id)) return item;
+      return item.copyWith(
+        baseObject: shearStudioObject(
+          item.baseObject,
+          pivotX: pivotX,
+          pivotY: pivotY,
+          shearXDeg: sxDeg,
+          shearYDeg: syDeg,
+        ),
+        bezierPath: item.bezierPath == null
+            ? null
+            : shearBezierPath(
+                item.bezierPath!,
+                pivotX: pivotX,
+                pivotY: pivotY,
+                shearXDeg: sxDeg,
+                shearYDeg: syDeg,
+              ),
+        textMeta: null,
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+    final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+    _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+    _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+    if (recordLastTransform) {
+      _lastTransform = LastTransformRecord(
+        kind: LastTransformKind.shear,
+        shearXDeg: sxDeg,
+        shearYDeg: syDeg,
+      );
+    }
+    _scheduleRegenerate(immediate: true);
+  }
+
+  /// Repeats the last recorded translate, scale, rotate, shear, or duplicate
+  /// transform on the current unlocked selection (`Ctrl+Alt+D`).
+  bool transformAgain() {
+    final rec = _lastTransform;
+    if (rec == null || !hasUnlockedSelection) return false;
+    switch (rec.kind) {
+      case LastTransformKind.translate:
+        final unlocked = selectedItems.where((i) => !i.locked).toList();
+        if (unlocked.isEmpty) return false;
+        final unlockedIds = unlocked.map((i) => i.id).toSet();
+        final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+        final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+        _pushUndo();
+        _items = _items.map((item) {
+          if (!unlockedIds.contains(item.id)) return item;
+          return item.copyWith(
+            baseObject: translateStudioObject(item.baseObject, rec.dx, rec.dy),
+            bezierPath: item.bezierPath == null
+                ? null
+                : translateBezierPath(item.bezierPath!, rec.dx, rec.dy),
+            textMeta: item.textMeta?.translate(rec.dx, rec.dy),
+          );
+        }).toList();
+        _rebuildTransformedObjects();
+        final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+        final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+        _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+        _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+        _scheduleRegenerate(immediate: true);
+        return true;
+      case LastTransformKind.scale:
+        scaleSelectedObjects(scaleX: rec.scaleX, scaleY: rec.scaleY);
+        return true;
+      case LastTransformKind.rotate:
+        rotateSelectedObjects(rec.angleDeg);
+        return true;
+      case LastTransformKind.shear:
+        shearSelectedObjects(
+          shearXDeg: rec.shearXDeg,
+          shearYDeg: rec.shearYDeg,
+        );
+        return true;
+      case LastTransformKind.duplicate:
+        duplicateSelectedObjects(offsetMm: rec.duplicateOffsetMm);
+        return true;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -3970,6 +5997,11 @@ class StudioController extends ChangeNotifier {
           pivotY: pivotY,
           horizontal: horizontal,
         ),
+        rectMeta: item.rectMeta?.flip(
+          pivotX: pivotX,
+          pivotY: pivotY,
+          horizontal: horizontal,
+        ),
       );
     }).toList();
     _scheduleRegenerate(immediate: true);
@@ -4028,6 +6060,7 @@ class StudioController extends ChangeNotifier {
             ? null
             : translateBezierPath(item.bezierPath!, d.dx, d.dy),
         textMeta: item.textMeta?.translate(d.dx, d.dy),
+        rectMeta: item.rectMeta?.translate(d.dx, d.dy),
       );
     }).toList();
     _rebuildTransformedObjects();

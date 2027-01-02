@@ -549,6 +549,109 @@ pub fn offset_polygons(polygons: &[Polygon2D], delta_mm: f64) -> Vec<Polygon2D> 
     out
 }
 
+/// Expands open polylines and closed polygon boundaries into closed filled
+/// stroke outline polygons of total width `stroke_width_mm` using
+/// `cavalier_contours`.
+///
+/// - Open polylines (`area_mm2 < 0` or `< 3` vertices) expand into round-capped
+///   capsule ribbons of half-width `stroke_width_mm / 2`.
+/// - Closed polygon outer rings and holes become annular stroke bands
+///   (`outset \ inset`) unioned cleanly together.
+pub fn expand_stroke_polygons(polygons: &[Polygon2D], stroke_width_mm: f64) -> Vec<Polygon2D> {
+    let half_w = stroke_width_mm * 0.5;
+    if polygons.is_empty() || !half_w.is_finite() || half_w <= 1e-4 {
+        return Vec::new();
+    }
+
+    let ring_to_band = |ring: &[Point2D]| -> Vec<Polygon2D> {
+        let ccw = ensure_ccw(ring);
+        if ccw.len() < 3 || signed_area(&ccw).abs() <= 1e-4 {
+            return Vec::new();
+        }
+        let outset_rings = offset_ring(&ccw, half_w);
+        let outset_polys: Vec<Polygon2D> = outset_rings
+            .into_iter()
+            .map(|r| {
+                let r_ccw = ensure_ccw(&r);
+                let a = signed_area(&r_ccw).abs();
+                Polygon2D {
+                    outer: r_ccw,
+                    holes: Vec::new(),
+                    area_mm2: a,
+                }
+            })
+            .filter(|p| p.outer.len() >= 3 && p.area_mm2 > 1e-4)
+            .collect();
+        if outset_polys.is_empty() {
+            return Vec::new();
+        }
+        let inset_rings = offset_ring(&ccw, -half_w);
+        let inset_polys: Vec<Polygon2D> = inset_rings
+            .into_iter()
+            .map(|r| {
+                let r_ccw = ensure_ccw(&r);
+                let a = signed_area(&r_ccw).abs();
+                Polygon2D {
+                    outer: r_ccw,
+                    holes: Vec::new(),
+                    area_mm2: a,
+                }
+            })
+            .filter(|p| p.outer.len() >= 3 && p.area_mm2 > 1e-4)
+            .collect();
+        if inset_polys.is_empty() {
+            outset_polys
+        } else {
+            crate::geom::boolean::boolean_polygon_sets(
+                &outset_polys,
+                &inset_polys,
+                crate::geom::boolean::BooleanOpKind::Difference,
+            )
+        }
+    };
+
+    let mut acc: Vec<Polygon2D> = Vec::new();
+    for poly in polygons {
+        let is_open = poly.area_mm2 < 0.0 || poly.outer.len() < 3;
+        let parts = if is_open {
+            if poly.outer.len() >= 2 {
+                expand_open_polyline(&poly.outer, half_w)
+            } else {
+                Vec::new()
+            }
+        } else {
+            let mut ring_bands = ring_to_band(&poly.outer);
+            for hole in &poly.holes {
+                let hb = ring_to_band(&hole.points);
+                if !hb.is_empty() {
+                    ring_bands = if ring_bands.is_empty() {
+                        hb
+                    } else {
+                        crate::geom::boolean::boolean_polygon_sets(
+                            &ring_bands,
+                            &hb,
+                            crate::geom::boolean::BooleanOpKind::Union,
+                        )
+                    };
+                }
+            }
+            ring_bands
+        };
+        if !parts.is_empty() {
+            acc = if acc.is_empty() {
+                parts
+            } else {
+                crate::geom::boolean::boolean_polygon_sets(
+                    &acc,
+                    &parts,
+                    crate::geom::boolean::BooleanOpKind::Union,
+                )
+            };
+        }
+    }
+    acc
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,5 +736,37 @@ mod tests {
         let res = offset_polygons(&[line], 1.5);
         assert_eq!(res.len(), 1);
         assert!(res[0].area_mm2 > 55.0, "expected capsule area > 55, got {}", res[0].area_mm2);
+    }
+
+    #[test]
+    fn expand_stroke_open_polyline_creates_capsule() {
+        let line = Polygon2D {
+            outer: vec![Point2D::new(0.0, 0.0), Point2D::new(20.0, 0.0)],
+            holes: Vec::new(),
+            area_mm2: -1.0,
+        };
+        let res = expand_stroke_polygons(&[line], 2.0);
+        assert_eq!(res.len(), 1);
+        // 20 * 2 + pi * 1^2 ≈ 43.14
+        assert!((res[0].area_mm2 - 43.14).abs() < 2.0, "got {}", res[0].area_mm2);
+    }
+
+    #[test]
+    fn expand_stroke_closed_square_creates_hollow_frame() {
+        let sq = rect(0.0, 0.0, 20.0, 20.0);
+        let res = expand_stroke_polygons(&[sq], 2.0);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].holes.len(), 1);
+        // Outer rounded 22x22 (~483.14) minus inner 18x18 (324) ≈ 159.14
+        assert!((res[0].area_mm2 - 159.14).abs() < 3.0, "got {}", res[0].area_mm2);
+    }
+
+    #[test]
+    fn expand_stroke_tiny_square_collapses_inset_to_solid() {
+        let sq = rect(0.0, 0.0, 2.0, 2.0);
+        let res = expand_stroke_polygons(&[sq], 4.0);
+        assert_eq!(res.len(), 1);
+        assert!(res[0].holes.is_empty());
+        assert!(res[0].area_mm2 > 20.0);
     }
 }

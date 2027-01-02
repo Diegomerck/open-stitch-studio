@@ -73,6 +73,11 @@ abstract class StudioEngine {
     required BooleanOpKind op,
   });
 
+  Future<List<PathfinderPiece>> pathfinderPolygons({
+    required List<PathfinderLayerInput> layers,
+    required PathfinderOpKind op,
+  });
+
   Future<List<Polygon2D>> simplifyPolygons({
     required List<Polygon2D> polygons,
     required double toleranceMm,
@@ -81,6 +86,11 @@ abstract class StudioEngine {
   Future<List<Polygon2D>> offsetPolygons({
     required List<Polygon2D> polygons,
     required double deltaMm,
+  });
+
+  Future<List<Polygon2D>> expandStrokePolygons({
+    required List<Polygon2D> polygons,
+    required double strokeWidthMm,
   });
 
   Future<List<List<Polygon2D>>> knifeCutPolygons({
@@ -244,6 +254,15 @@ class RustStudioEngine implements StudioEngine {
   }
 
   @override
+  Future<List<PathfinderPiece>> pathfinderPolygons({
+    required List<PathfinderLayerInput> layers,
+    required PathfinderOpKind op,
+  }) async {
+    await initialize();
+    return rust_api.pathfinderPolygons(layers: layers, op: op);
+  }
+
+  @override
   Future<List<Polygon2D>> simplifyPolygons({
     required List<Polygon2D> polygons,
     required double toleranceMm,
@@ -264,6 +283,18 @@ class RustStudioEngine implements StudioEngine {
     return rust_api.offsetPolygons(
       polygons: polygons,
       deltaMm: deltaMm,
+    );
+  }
+
+  @override
+  Future<List<Polygon2D>> expandStrokePolygons({
+    required List<Polygon2D> polygons,
+    required double strokeWidthMm,
+  }) async {
+    await initialize();
+    return rust_api.expandStrokePolygons(
+      polygons: polygons,
+      strokeWidthMm: strokeWidthMm,
     );
   }
 

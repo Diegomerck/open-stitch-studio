@@ -81,6 +81,14 @@ class ToolRail extends StatelessWidget {
                   onTap: () => controller.setActiveTool(StudioTool.drawBezier),
                 ),
                 _ToolButton(
+                  key: const ValueKey('tool_draw_pencil'),
+                  icon: Icons.edit_outlined,
+                  badge: 'D',
+                  tooltip: s.toolPencilTooltip,
+                  selected: controller.activeTool == StudioTool.drawPencil,
+                  onTap: () => controller.setActiveTool(StudioTool.drawPencil),
+                ),
+                _ToolButton(
                   icon: Icons.select_all_rounded,
                   badge: 'M',
                   tooltip: s.toolBoxSelectTooltip,
@@ -93,6 +101,14 @@ class ToolRail extends StatelessWidget {
                   tooltip: s.toolEraserTooltip,
                   selected: controller.activeTool == StudioTool.eraser,
                   onTap: () => controller.setActiveTool(StudioTool.eraser),
+                ),
+                _ToolButton(
+                  key: const ValueKey('tool_path_eraser'),
+                  icon: Icons.cleaning_services_outlined,
+                  badge: 'X',
+                  tooltip: s.toolPathEraserTooltip,
+                  selected: controller.activeTool == StudioTool.pathEraser,
+                  onTap: () => controller.setActiveTool(StudioTool.pathEraser),
                 ),
                 _ToolButton(
                   key: const ValueKey('tool_knife'),
@@ -129,6 +145,14 @@ class ToolRail extends StatelessWidget {
                   tooltip: s.toolPolygonTooltip,
                   selected: controller.activeTool == StudioTool.drawPolygon,
                   onTap: () => controller.setActiveTool(StudioTool.drawPolygon),
+                ),
+                _ToolButton(
+                  key: const ValueKey('tool_draw_line'),
+                  icon: Icons.north_east_rounded,
+                  badge: 'L',
+                  tooltip: s.toolLineTooltip,
+                  selected: controller.activeTool == StudioTool.drawLine,
+                  onTap: () => controller.setActiveTool(StudioTool.drawLine),
                 ),
               ] else ...[
                 _RailDivider(color: cs.outlineVariant),

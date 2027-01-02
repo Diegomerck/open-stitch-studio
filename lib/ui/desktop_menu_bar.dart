@@ -32,8 +32,10 @@ class DesktopMenuBar extends StatelessWidget {
     required this.onZoomOut,
     required this.onFitHoop,
     required this.onRunBoolean,
+    this.onRunPathfinder,
     required this.onSimplifyPath,
     this.onOffsetPath,
+    this.onExpandStroke,
     required this.onToggleSequencePanel,
     required this.onTogglePropertiesPanel,
     required this.onResetWorkspaceLayout,
@@ -63,8 +65,10 @@ class DesktopMenuBar extends StatelessWidget {
   final VoidCallback onZoomOut;
   final VoidCallback onFitHoop;
   final ValueChanged<BooleanOpKind> onRunBoolean;
+  final ValueChanged<PathfinderOpKind>? onRunPathfinder;
   final VoidCallback onSimplifyPath;
   final VoidCallback? onOffsetPath;
+  final VoidCallback? onExpandStroke;
   final VoidCallback onToggleSequencePanel;
   final VoidCallback onTogglePropertiesPanel;
   final VoidCallback onResetWorkspaceLayout;
@@ -516,6 +520,45 @@ class DesktopMenuBar extends StatelessWidget {
                         ),
                         const Divider(height: 6),
                         item(
+                          key: const ValueKey('menu_edit_cut'),
+                          label: s.menuCut,
+                          tooltip: s.menuCutTooltip,
+                          shortcut: 'Ctrl+X',
+                          icon: Icons.content_cut_rounded,
+                          onPressed: hasUnlocked ? c.cutSelectedObjects : null,
+                        ),
+                        item(
+                          key: const ValueKey('menu_edit_copy'),
+                          label: s.menuCopy,
+                          tooltip: s.menuCopyTooltip,
+                          shortcut: 'Ctrl+C',
+                          icon: Icons.content_copy_rounded,
+                          onPressed: c.canCopy && !busy
+                              ? c.copySelectedObjects
+                              : null,
+                        ),
+                        item(
+                          key: const ValueKey('menu_edit_paste'),
+                          label: s.menuPaste,
+                          tooltip: s.menuPasteTooltip,
+                          shortcut: 'Ctrl+V',
+                          icon: Icons.content_paste_rounded,
+                          onPressed: c.canPaste && !busy
+                              ? () => c.pasteFromClipboard()
+                              : null,
+                        ),
+                        item(
+                          key: const ValueKey('menu_edit_paste_in_place'),
+                          label: s.menuPasteInPlace,
+                          tooltip: s.menuPasteInPlaceTooltip,
+                          shortcut: 'Ctrl+Shift+V',
+                          icon: Icons.content_paste_go_rounded,
+                          onPressed: c.canPaste && !busy
+                              ? () => c.pasteFromClipboard(inPlace: true)
+                              : null,
+                        ),
+                        const Divider(height: 6),
+                        item(
                           key: const ValueKey('menu_edit_duplicate'),
                           label: s.menuDuplicate,
                           tooltip: s.menuDuplicateTooltip,
@@ -532,6 +575,30 @@ class DesktopMenuBar extends StatelessWidget {
                           onPressed: c.activeItems.isNotEmpty
                               ? c.selectAllActiveObjects
                               : null,
+                        ),
+                        sub(
+                          key: const ValueKey('menu_edit_select_same'),
+                          label: s.menuSelectSameSubmenu,
+                          icon: Icons.filter_list_rounded,
+                          enabled: hasSelection && !busy,
+                          children: [
+                            item(
+                              key: const ValueKey('menu_select_same_color'),
+                              label: s.menuSelectSameColor,
+                              tooltip: s.menuSelectSameColorTooltip,
+                              icon: Icons.palette_outlined,
+                              onPressed: hasSelection ? c.selectSameColor : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_select_same_stitch_type'),
+                              label: s.menuSelectSameStitchType,
+                              tooltip: s.menuSelectSameStitchTypeTooltip,
+                              icon: Icons.gesture_rounded,
+                              onPressed: hasSelection
+                                  ? c.selectSameStitchType
+                                  : null,
+                            ),
+                          ],
                         ),
                         item(
                           key: const ValueKey('menu_edit_delete'),
@@ -706,6 +773,54 @@ class DesktopMenuBar extends StatelessWidget {
                           onPressed: canUngroup ? c.ungroupSelectedObjects : null,
                         ),
                         const Divider(height: 6),
+                        sub(
+                          key: const ValueKey('menu_object_arrange'),
+                          label: s.menuArrangeSubmenu,
+                          icon: Icons.layers_outlined,
+                          enabled: hasSelection && c.activeItems.length > 1 && !busy,
+                          children: [
+                            item(
+                              key: const ValueKey('menu_arrange_front'),
+                              label: s.menuBringToFront,
+                              tooltip: s.menuBringToFrontTooltip,
+                              shortcut: 'Ctrl+Shift+]',
+                              icon: Icons.flip_to_front_rounded,
+                              onPressed: () => c.arrangeSelectedObjects(
+                                ZOrderAction.bringToFront,
+                              ),
+                            ),
+                            item(
+                              key: const ValueKey('menu_arrange_forward'),
+                              label: s.menuBringForward,
+                              tooltip: s.menuBringForwardTooltip,
+                              shortcut: 'Ctrl+]',
+                              icon: Icons.arrow_upward_rounded,
+                              onPressed: () => c.arrangeSelectedObjects(
+                                ZOrderAction.bringForward,
+                              ),
+                            ),
+                            item(
+                              key: const ValueKey('menu_arrange_backward'),
+                              label: s.menuSendBackward,
+                              tooltip: s.menuSendBackwardTooltip,
+                              shortcut: 'Ctrl+[',
+                              icon: Icons.arrow_downward_rounded,
+                              onPressed: () => c.arrangeSelectedObjects(
+                                ZOrderAction.sendBackward,
+                              ),
+                            ),
+                            item(
+                              key: const ValueKey('menu_arrange_back'),
+                              label: s.menuSendToBack,
+                              tooltip: s.menuSendToBackTooltip,
+                              shortcut: 'Ctrl+Shift+[',
+                              icon: Icons.flip_to_back_rounded,
+                              onPressed: () => c.arrangeSelectedObjects(
+                                ZOrderAction.sendToBack,
+                              ),
+                            ),
+                          ],
+                        ),
                         item(
                           key: const ValueKey('menu_object_flip_h'),
                           label: s.menuFlipH,
@@ -777,6 +892,56 @@ class DesktopMenuBar extends StatelessWidget {
                             ),
                           ],
                         ),
+                        sub(
+                          key: const ValueKey('menu_object_distribute'),
+                          label: s.menuDistributeSubmenu,
+                          icon: Icons.view_column_outlined,
+                          enabled: c.canDistributeSelection && !busy,
+                          children: [
+                            item(
+                              key: const ValueKey('menu_distribute_h_centers'),
+                              label: s.distributeHCenters,
+                              tooltip: s.distributeHCentersTooltip,
+                              onPressed: () => c.distributeSelectedObjects(
+                                VectorDistribution.horizontalCenters,
+                              ),
+                            ),
+                            item(
+                              key: const ValueKey('menu_distribute_h_spacing'),
+                              label: s.distributeHSpacing,
+                              tooltip: s.distributeHSpacingTooltip,
+                              onPressed: () => c.distributeSelectedObjects(
+                                VectorDistribution.horizontalSpacing,
+                              ),
+                            ),
+                            item(
+                              key: const ValueKey('menu_distribute_v_centers'),
+                              label: s.distributeVCenters,
+                              tooltip: s.distributeVCentersTooltip,
+                              onPressed: () => c.distributeSelectedObjects(
+                                VectorDistribution.verticalCenters,
+                              ),
+                            ),
+                            item(
+                              key: const ValueKey('menu_distribute_v_spacing'),
+                              label: s.distributeVSpacing,
+                              tooltip: s.distributeVSpacingTooltip,
+                              onPressed: () => c.distributeSelectedObjects(
+                                VectorDistribution.verticalSpacing,
+                              ),
+                            ),
+                          ],
+                        ),
+                        item(
+                          key: const ValueKey('menu_object_transform_again'),
+                          label: s.menuTransformAgain,
+                          tooltip: s.menuTransformAgainTooltip,
+                          shortcut: 'Ctrl+Alt+D',
+                          icon: Icons.repeat_rounded,
+                          onPressed: c.canTransformAgain && !busy
+                              ? c.transformAgain
+                              : null,
+                        ),
                         const Divider(height: 6),
                         sub(
                           key: const ValueKey('menu_object_booleans'),
@@ -811,6 +976,46 @@ class DesktopMenuBar extends StatelessWidget {
                                   ? () => onRunBoolean(BooleanOpKind.intersect)
                                   : null,
                             ),
+                            item(
+                              key: const ValueKey('menu_bool_exclude'),
+                              label: s.booleanExclude,
+                              tooltip: s.booleanExcludeTooltip,
+                              icon: Icons.difference_outlined,
+                              onPressed: canBool
+                                  ? () => onRunBoolean(BooleanOpKind.exclude)
+                                  : null,
+                            ),
+                            const Divider(height: 6),
+                            item(
+                              key: const ValueKey('menu_pathfinder_divide'),
+                              label: s.pathfinderDivide,
+                              tooltip: s.pathfinderDivideTooltip,
+                              icon: Icons.grid_view_rounded,
+                              onPressed: canBool && onRunPathfinder != null
+                                  ? () =>
+                                      onRunPathfinder!(PathfinderOpKind.divide)
+                                  : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_pathfinder_trim'),
+                              label: s.pathfinderTrim,
+                              tooltip: s.pathfinderTrimTooltip,
+                              icon: Icons.layers_clear_outlined,
+                              onPressed: canBool && onRunPathfinder != null
+                                  ? () =>
+                                      onRunPathfinder!(PathfinderOpKind.trim)
+                                  : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_pathfinder_merge'),
+                              label: s.pathfinderMerge,
+                              tooltip: s.pathfinderMergeTooltip,
+                              icon: Icons.merge_type_rounded,
+                              onPressed: canBool && onRunPathfinder != null
+                                  ? () =>
+                                      onRunPathfinder!(PathfinderOpKind.merge)
+                                  : null,
+                            ),
                           ],
                         ),
                         item(
@@ -827,6 +1032,15 @@ class DesktopMenuBar extends StatelessWidget {
                           icon: Icons.open_in_full_rounded,
                           onPressed: c.canOffsetSelection && !busy
                               ? onOffsetPath
+                              : null,
+                        ),
+                        item(
+                          key: const ValueKey('menu_object_expand_stroke'),
+                          label: s.menuExpandStroke,
+                          tooltip: s.menuExpandStrokeTooltip,
+                          icon: Icons.border_outer_rounded,
+                          onPressed: c.canExpandStrokeSelection && !busy
+                              ? onExpandStroke
                               : null,
                         ),
                       ],
@@ -1072,7 +1286,16 @@ Future<void> showKeyboardShortcutsDialog(BuildContext context) {
                 ('Ctrl+Shift+S', s.menuSaveProjectAs),
                 ('Ctrl+Z', s.menuUndo),
                 ('Ctrl+Shift+Z', s.menuRedo),
+                ('Ctrl+X', s.menuCut),
+                ('Ctrl+C', s.menuCopy),
+                ('Ctrl+V', s.menuPaste),
+                ('Ctrl+Shift+V', s.menuPasteInPlace),
                 ('Ctrl+D', s.menuDuplicate),
+                ('Ctrl+Alt+D', s.menuTransformAgain),
+                ('Ctrl+Shift+]', s.menuBringToFront),
+                ('Ctrl+]', s.menuBringForward),
+                ('Ctrl+[', s.menuSendBackward),
+                ('Ctrl+Shift+[', s.menuSendToBack),
                 ('Ctrl+A', s.menuSelectAll),
                 ('Ctrl+G', s.menuGroup),
                 ('Ctrl+Shift+G', s.menuUngroup),
@@ -1089,14 +1312,17 @@ Future<void> showKeyboardShortcutsDialog(BuildContext context) {
               section(s.shortcutsCatVectorTools, [
                 ('V', s.toolSelect),
                 ('B', s.isEs ? 'Pluma / Bézier (B)' : 'Pen / Bézier (B)'),
+                ('D', s.toolPencil),
                 ('T', s.toolText),
                 ('I', s.toolEyedropper),
                 ('M', s.isEs ? 'Selección por área (M)' : 'Box Select (M)'),
                 ('E', s.toolEraser),
+                ('X', s.toolPathEraser),
                 ('K', s.toolKnife),
                 ('U', s.isEs ? 'Rectángulo (U)' : 'Rectangle (U)'),
                 ('O', s.isEs ? 'Elipse / Círculo (O)' : 'Ellipse / Circle (O)'),
                 ('P', s.isEs ? 'Polígono / Estrella (P)' : 'Polygon / Star (P)'),
+                ('L', s.toolLine),
               ]),
               section(s.shortcutsCatStitchTools, [
                 ('R', s.toolRunning),
@@ -1105,6 +1331,7 @@ Future<void> showKeyboardShortcutsDialog(BuildContext context) {
               ]),
               section(s.shortcutsCatNodeEdit, [
                 ('N', s.toolNodeEdit),
+                ('Ctrl+J', s.nodeJoinAction),
                 ('Enter', s.finishDrawing),
                 ('Backspace', s.isEs ? 'Quitar último punto' : 'Remove last anchor'),
                 ('Del', s.deleteNode),

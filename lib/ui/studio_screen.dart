@@ -463,6 +463,9 @@ class _StudioScreenState extends State<StudioScreen> {
     final isShift = hw.isShiftPressed ||
         pressed.contains(LogicalKeyboardKey.shiftLeft) ||
         pressed.contains(LogicalKeyboardKey.shiftRight);
+    final isAlt = hw.isAltPressed ||
+        pressed.contains(LogicalKeyboardKey.altLeft) ||
+        pressed.contains(LogicalKeyboardKey.altRight);
 
     if (isCtrl && key == LogicalKeyboardKey.keyZ) {
       if (isShift) {
@@ -474,6 +477,24 @@ class _StudioScreenState extends State<StudioScreen> {
     }
     if (isCtrl && key == LogicalKeyboardKey.keyY) {
       _controller.redo();
+      return KeyEventResult.handled;
+    }
+    if (isCtrl && key == LogicalKeyboardKey.keyX) {
+      if (_controller.hasUnlockedSelection && !_controller.isBusy) {
+        _controller.cutSelectedObjects();
+      }
+      return KeyEventResult.handled;
+    }
+    if (isCtrl && key == LogicalKeyboardKey.keyC) {
+      if (_controller.canCopy && !_controller.isBusy) {
+        _controller.copySelectedObjects();
+      }
+      return KeyEventResult.handled;
+    }
+    if (isCtrl && key == LogicalKeyboardKey.keyV) {
+      if (_controller.canPaste && !_controller.isBusy) {
+        _controller.pasteFromClipboard(inPlace: isShift);
+      }
       return KeyEventResult.handled;
     }
     if (isCtrl && key == LogicalKeyboardKey.keyS) {
@@ -502,15 +523,43 @@ class _StudioScreenState extends State<StudioScreen> {
       }
       return KeyEventResult.handled;
     }
+    if (isCtrl && isAlt && key == LogicalKeyboardKey.keyD) {
+      if (_controller.canTransformAgain && !_controller.isBusy) {
+        _controller.transformAgain();
+      }
+      return KeyEventResult.handled;
+    }
     if (isCtrl && key == LogicalKeyboardKey.keyD) {
       if (_controller.hasUnlockedSelection && !_controller.isBusy) {
         _controller.duplicateSelectedObjects();
       }
       return KeyEventResult.handled;
     }
+    if (isCtrl && key == LogicalKeyboardKey.bracketRight) {
+      if (_controller.selectedObjectIds.isNotEmpty && !_controller.isBusy) {
+        _controller.arrangeSelectedObjects(
+          isShift ? ZOrderAction.bringToFront : ZOrderAction.bringForward,
+        );
+      }
+      return KeyEventResult.handled;
+    }
+    if (isCtrl && key == LogicalKeyboardKey.bracketLeft) {
+      if (_controller.selectedObjectIds.isNotEmpty && !_controller.isBusy) {
+        _controller.arrangeSelectedObjects(
+          isShift ? ZOrderAction.sendToBack : ZOrderAction.sendBackward,
+        );
+      }
+      return KeyEventResult.handled;
+    }
     if (isCtrl && key == LogicalKeyboardKey.keyA) {
       if (_controller.activeItems.isNotEmpty) {
         _controller.selectAllActiveObjects();
+      }
+      return KeyEventResult.handled;
+    }
+    if (isCtrl && key == LogicalKeyboardKey.keyJ) {
+      if (_controller.canJoinNodes && !_controller.isBusy) {
+        _controller.joinSelectedPathsOrEndpoints();
       }
       return KeyEventResult.handled;
     }
@@ -632,6 +681,14 @@ class _StudioScreenState extends State<StudioScreen> {
         _controller.setActiveTool(StudioTool.drawBezier);
         return KeyEventResult.handled;
       }
+      if (key == LogicalKeyboardKey.keyD) {
+        _controller.setActiveTool(StudioTool.drawPencil);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyX) {
+        _controller.setActiveTool(StudioTool.pathEraser);
+        return KeyEventResult.handled;
+      }
       if (key == LogicalKeyboardKey.keyM) {
         _controller.setActiveTool(StudioTool.boxSelect);
         return KeyEventResult.handled;
@@ -646,6 +703,10 @@ class _StudioScreenState extends State<StudioScreen> {
       }
       if (key == LogicalKeyboardKey.keyP) {
         _controller.setActiveTool(StudioTool.drawPolygon);
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyL) {
+        _controller.setActiveTool(StudioTool.drawLine);
         return KeyEventResult.handled;
       }
     } else if (key == LogicalKeyboardKey.keyB) {
@@ -1075,6 +1136,14 @@ class _StudioScreenState extends State<StudioScreen> {
     }
   }
 
+  Future<void> _runPathfinderFromMenu(PathfinderOpKind op) async {
+    final s = AppSettingsScope.stringsOf(context);
+    final ok = await _controller.applyPathfinderOp(op);
+    if (!ok && mounted) {
+      _showSnack(s.booleanEmptyResultMessage);
+    }
+  }
+
   Future<void> _runSimplifyFromMenu() async {
     final s = AppSettingsScope.stringsOf(context);
     final res = await _controller.simplifySelectedObjects(0.25);
@@ -1224,6 +1293,15 @@ class _StudioScreenState extends State<StudioScreen> {
     );
   }
 
+  Future<void> _expandStrokeFromMenu() async {
+    final s = AppSettingsScope.stringsOf(context);
+    final count = await _controller.expandSelectedStrokes();
+    if (!mounted) return;
+    _showSnack(
+      count > 0 ? s.expandStrokeSuccessMessage(count) : s.expandStrokeEmptyMessage,
+    );
+  }
+
   void _resetWorkspaceLayout() {
     setState(() {
       _showSequencePanel = true;
@@ -1291,8 +1369,10 @@ class _StudioScreenState extends State<StudioScreen> {
                   onZoomOut: cc.zoomOut,
                   onFitHoop: cc.fitHoop,
                   onRunBoolean: _runBooleanFromMenu,
+                  onRunPathfinder: _runPathfinderFromMenu,
                   onSimplifyPath: _runSimplifyFromMenu,
                   onOffsetPath: _openOffsetPathDialog,
+                  onExpandStroke: _expandStrokeFromMenu,
                   onToggleSequencePanel: () => setState(
                     () => _showSequencePanel = !_showSequencePanel,
                   ),

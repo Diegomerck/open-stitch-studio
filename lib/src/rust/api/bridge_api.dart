@@ -121,7 +121,7 @@ Future<Uint8List> exportExp({
   offsetYMm: offsetYMm,
 );
 
-/// Applies a 2D boolean operation (`Union`, `Difference`, or `Intersect`) to
+/// Applies a 2D boolean operation (`Union`, `Difference`, `Intersect`, or `Exclude`) to
 /// two closed polygon sets using `cavalier_contours`.
 Future<List<Polygon2D>> booleanPolygons({
   required List<Polygon2D> subject,
@@ -130,6 +130,16 @@ Future<List<Polygon2D>> booleanPolygons({
 }) => RustLib.instance.api.crateApiBridgeApiBooleanPolygons(
   subject: subject,
   clip: clip,
+  op: op,
+);
+
+/// Applies a multi-layer Pathfinder operation (`Divide`, `Trim`, or `Merge`)
+/// across closed-polygon layers ordered bottom-to-top.
+Future<List<PathfinderPiece>> pathfinderPolygons({
+  required List<PathfinderLayerInput> layers,
+  required PathfinderOpKind op,
+}) => RustLib.instance.api.crateApiBridgeApiPathfinderPolygons(
+  layers: layers,
   op: op,
 );
 
@@ -151,6 +161,16 @@ Future<List<Polygon2D>> offsetPolygons({
 }) => RustLib.instance.api.crateApiBridgeApiOffsetPolygons(
   polygons: polygons,
   deltaMm: deltaMm,
+);
+
+/// Expands open polylines and closed polygon boundaries into closed filled
+/// stroke outline polygons of total width `stroke_width_mm`.
+Future<List<Polygon2D>> expandStrokePolygons({
+  required List<Polygon2D> polygons,
+  required double strokeWidthMm,
+}) => RustLib.instance.api.crateApiBridgeApiExpandStrokePolygons(
+  polygons: polygons,
+  strokeWidthMm: strokeWidthMm,
 );
 
 /// Cuts open polylines and closed polygons along the segment `cut_start -> cut_end`,

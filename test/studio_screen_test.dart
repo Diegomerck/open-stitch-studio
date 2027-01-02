@@ -1543,15 +1543,32 @@ void main() {
         await tester.pumpAndSettle();
         expect(studioCtrl.canUngroupSelection, isTrue);
 
+        final inspectorScrollable = find
+            .descendant(
+              of: find.byType(ListView).last,
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.text(s.ungroupSelectedAction),
+          200,
+          scrollable: inspectorScrollable,
+        );
+        await tester.ensureVisible(find.text(s.ungroupSelectedAction));
+        await tester.pumpAndSettle();
         await tester.tap(find.text(s.ungroupSelectedAction));
         await tester.pumpAndSettle();
         expect(studioCtrl.activeItems.every((i) => i.groupId == null), isTrue);
 
+        await tester.ensureVisible(find.text(s.groupSelectedAction));
+        await tester.pumpAndSettle();
         await tester.tap(find.text(s.groupSelectedAction));
         await tester.pumpAndSettle();
         expect(studioCtrl.activeItems.every((i) => i.groupId == 'G2'), isTrue);
         expect(studioCtrl.canUngroupSelection, isTrue);
 
+        await tester.ensureVisible(find.text(s.ungroupSelectedAction));
+        await tester.pumpAndSettle();
         await tester.tap(find.text(s.ungroupSelectedAction));
         await tester.pumpAndSettle();
         expect(studioCtrl.activeItems.every((i) => i.groupId == null), isTrue);

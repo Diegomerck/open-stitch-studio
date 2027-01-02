@@ -240,6 +240,30 @@ void _paintHighContrastTravelOverlay(
 /// Center Infinite Millimeter Hoop Canvas rendering rulers, grid, machine hoop,
 /// and cached `ui.Picture` TrueView / flat stitches directly from Rust's packed
 /// `StitchPlan` (`coordsMm` / `commands`).
+class _SelectionBoxHandleSet {
+  const _SelectionBoxHandleSet({
+    required this.rect,
+    required this.nw,
+    required this.ne,
+    required this.se,
+    required this.sw,
+    required this.topMid,
+    required this.rotateKnob,
+    required this.boundsDesignMm,
+  });
+
+  final Rect rect;
+  final Offset nw;
+  final Offset ne;
+  final Offset se;
+  final Offset sw;
+  final Offset topMid;
+  final Offset rotateKnob;
+  final Bounds2D boundsDesignMm;
+}
+
+enum _SelectionHandleKind { nw, ne, se, sw, rotate }
+
 class StudioCanvas extends StatefulWidget {
   const StudioCanvas({
     super.key,
@@ -301,12 +325,24 @@ class _StudioCanvasState extends State<StudioCanvas> {
   Offset? _shapeCurrentDesignMm;
   Offset? _knifeStartDesignMm;
   Offset? _knifeCurrentDesignMm;
+  List<Offset> _pencilStrokeDesignMm = const [];
+  bool _pencilNearClose = false;
+  List<Offset> _pathEraserStrokeDesignMm = const [];
+  Offset? _pathEraserHoverLocal;
   bool _isDraggingBezierHandle = false;
   Offset? _bezierDownLocal;
   bool _isHoveringBezierClose = false;
   bool _isDraggingAngleGizmo = false;
   String? _angleGizmoObjectId;
   Point2D? _angleGizmoCenterDesignMm;
+  _SelectionHandleKind? _activeSelectionHandle;
+  Bounds2D? _handleDragStartBoundsDesignMm;
+  Point2D? _handleDragPivotDesignMm;
+  double _handleStartAngleRad = 0.0;
+  double _handleLiveScaleX = 1.0;
+  double _handleLiveScaleY = 1.0;
+  double _handleLiveAngleDeg = 0.0;
+  String? _handlePreviewLabel;
   bool _textDialogOpen = false;
   bool _suppressNextCanvasPointerDown = false;
   List<SmartGuideLine> _activeSmartGuides = const [];
@@ -1117,6 +1153,25 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (tool == StudioTool.pathEraser) {
+      final mm = vp.screenToDesignMm(event.localPosition);
+      setState(() {
+        _pathEraserHoverLocal = event.localPosition;
+        _pathEraserStrokeDesignMm = [mm];
+      });
+      return;
+    }
+
+    if (tool == StudioTool.drawPencil) {
+      final rawMm = vp.screenToDesignMm(event.localPosition);
+      final snap = _snapDesignOffset(rawMm, vp);
+      setState(() {
+        _pencilStrokeDesignMm = [Offset(snap.point.x, snap.point.y)];
+        _pencilNearClose = false;
+      });
+      return;
+    }
+
     if (tool == StudioTool.eraser) {
       _eraseAt(event.localPosition, vp, connectFromLast: false);
       return;
@@ -1182,6 +1237,34 @@ class _StudioCanvasState extends State<StudioCanvas> {
           return;
         }
       }
+      final selHandles = _activeSelectionHandles(vp);
+      if (selHandles != null) {
+        final hitHandle = _hitTestSelectionHandle(event.localPosition, selHandles);
+        if (hitHandle != null) {
+          final b = selHandles.boundsDesignMm;
+          final cx = (b.minX + b.maxX) * 0.5;
+          final cy = (b.minY + b.maxY) * 0.5;
+          final pivot = switch (hitHandle) {
+            _SelectionHandleKind.nw => Point2D(x: b.maxX, y: b.maxY),
+            _SelectionHandleKind.ne => Point2D(x: b.minX, y: b.maxY),
+            _SelectionHandleKind.se => Point2D(x: b.minX, y: b.minY),
+            _SelectionHandleKind.sw => Point2D(x: b.maxX, y: b.minY),
+            _SelectionHandleKind.rotate => Point2D(x: cx, y: cy),
+          };
+          final startMm = vp.screenToDesignMm(event.localPosition);
+          _activeSelectionHandle = hitHandle;
+          _handleDragStartBoundsDesignMm = b;
+          _handleDragPivotDesignMm = pivot;
+          _handleStartAngleRad = math.atan2(startMm.dy - cy, startMm.dx - cx);
+          _handleLiveScaleX = 1.0;
+          _handleLiveScaleY = 1.0;
+          _handleLiveAngleDeg = 0.0;
+          _handlePreviewLabel = null;
+          c.beginSelectionTransform(pivotDesignMm: pivot);
+          setState(() {});
+          return;
+        }
+      }
       _isDraggingDesign = true;
       _dragMovedDesign = false;
       _isTranslatingSelected = false;
@@ -1238,11 +1321,23 @@ class _StudioCanvasState extends State<StudioCanvas> {
       if (_isShiftPressed) {
         final dx = curr.dx - _shapeStartDesignMm!.dx;
         final dy = curr.dy - _shapeStartDesignMm!.dy;
-        final side = math.max(dx.abs(), dy.abs());
-        curr = Offset(
-          _shapeStartDesignMm!.dx + (dx >= 0 ? side : -side),
-          _shapeStartDesignMm!.dy + (dy >= 0 ? side : -side),
-        );
+        if (c.activeTool == StudioTool.drawLine) {
+          final dist = math.sqrt(dx * dx + dy * dy);
+          if (dist > 1e-4) {
+            final ang =
+                (math.atan2(dy, dx) / (math.pi / 4)).round() * (math.pi / 4);
+            curr = Offset(
+              _shapeStartDesignMm!.dx + math.cos(ang) * dist,
+              _shapeStartDesignMm!.dy + math.sin(ang) * dist,
+            );
+          }
+        } else {
+          final side = math.max(dx.abs(), dy.abs());
+          curr = Offset(
+            _shapeStartDesignMm!.dx + (dx >= 0 ? side : -side),
+            _shapeStartDesignMm!.dy + (dy >= 0 ? side : -side),
+          );
+        }
       }
       setState(() {
         _shapeCurrentDesignMm = curr;
@@ -1299,6 +1394,38 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (tool == StudioTool.pathEraser && _pathEraserStrokeDesignMm.isNotEmpty) {
+      final mm = vp.screenToDesignMm(event.localPosition);
+      final last = _pathEraserStrokeDesignMm.last;
+      final moved = (mm - last).distance >= 0.4;
+      setState(() {
+        _pathEraserHoverLocal = event.localPosition;
+        if (moved) {
+          _pathEraserStrokeDesignMm = [..._pathEraserStrokeDesignMm, mm];
+        }
+      });
+      return;
+    }
+
+    if (tool == StudioTool.drawPencil && _pencilStrokeDesignMm.isNotEmpty) {
+      final mm = vp.screenToDesignMm(event.localPosition);
+      final last = _pencilStrokeDesignMm.last;
+      final moved = (mm - last).distance >= 0.3;
+      final firstPx = vp.designMmToScreen(
+        _pencilStrokeDesignMm.first.dx,
+        _pencilStrokeDesignMm.first.dy,
+      );
+      final nearClose = _pencilStrokeDesignMm.length >= 4 &&
+          (event.localPosition - firstPx).distance <= 12.0;
+      setState(() {
+        if (moved) {
+          _pencilStrokeDesignMm = [..._pencilStrokeDesignMm, mm];
+        }
+        _pencilNearClose = nearClose;
+      });
+      return;
+    }
+
     if (tool == StudioTool.eraser) {
       setState(() => _eraserHoverLocal = event.localPosition);
       _eraseAt(event.localPosition, vp, connectFromLast: true);
@@ -1348,6 +1475,41 @@ class _StudioCanvasState extends State<StudioCanvas> {
           recordUndo: false,
         );
       }
+      return;
+    }
+
+    if (_activeSelectionHandle != null &&
+        _handleDragStartBoundsDesignMm != null &&
+        _handleDragPivotDesignMm != null) {
+      final currMm = vp.screenToDesignMm(event.localPosition);
+      final b = _handleDragStartBoundsDesignMm!;
+      final pivot = _handleDragPivotDesignMm!;
+      if (_activeSelectionHandle == _SelectionHandleKind.rotate) {
+        final ang = math.atan2(currMm.dy - pivot.y, currMm.dx - pivot.x);
+        var deg = (ang - _handleStartAngleRad) * 180.0 / math.pi;
+        if (_isShiftPressed) {
+          deg = (deg / 15.0).round() * 15.0;
+        }
+        _handleLiveAngleDeg = deg;
+        _handlePreviewLabel = '${deg.round()}°';
+        c.previewSelectionRotate(angleDeg: deg);
+      } else {
+        final origW = math.max(0.5, b.maxX - b.minX);
+        final origH = math.max(0.5, b.maxY - b.minY);
+        var nextSx = ((currMm.dx - pivot.x).abs() / origW).clamp(0.05, 20.0);
+        var nextSy = ((currMm.dy - pivot.y).abs() / origH).clamp(0.05, 20.0);
+        if (_isShiftPressed) {
+          final uniform = math.max(nextSx, nextSy);
+          nextSx = uniform;
+          nextSy = uniform;
+        }
+        _handleLiveScaleX = nextSx;
+        _handleLiveScaleY = nextSy;
+        _handlePreviewLabel =
+            '${(origW * nextSx).toStringAsFixed(1)} × ${(origH * nextSy).toStringAsFixed(1)} mm';
+        c.previewSelectionScale(scaleX: nextSx, scaleY: nextSy);
+      }
+      setState(() {});
       return;
     }
 
@@ -1485,6 +1647,21 @@ class _StudioCanvasState extends State<StudioCanvas> {
       ),
       items: [
         PopupMenuItem<String>(
+          value: 'break',
+          enabled: c.canBreakSelectedNode(),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.call_split_rounded, size: 16),
+              const SizedBox(width: 8),
+              Text(
+                s.nodeBreakMenuItem,
+                style: const TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem<String>(
           value: 'delete',
           enabled: canDelete,
           child: Row(
@@ -1504,7 +1681,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
       ],
     );
 
-    if (chosen == 'delete' && mounted) {
+    if (chosen == 'break' && mounted) {
+      c.breakPathAtSelectedNode();
+    } else if (chosen == 'delete' && mounted) {
       c.deleteNodeVertex(nodeRef);
     }
   }
@@ -1571,6 +1750,27 @@ class _StudioCanvasState extends State<StudioCanvas> {
     if (_shapeStartDesignMm != null && _shapeCurrentDesignMm != null) {
       final start = _shapeStartDesignMm!;
       final end = _shapeCurrentDesignMm!;
+      if (tool == StudioTool.drawLine) {
+        setState(() {
+          _shapeStartDesignMm = null;
+          _shapeCurrentDesignMm = null;
+          _activeSnapIndicatorDesignMm = null;
+        });
+        c.commitLineShape(
+          Point2D(x: start.dx, y: start.dy),
+          Point2D(x: end.dx, y: end.dy),
+        );
+        return;
+      }
+      if (tool == StudioTool.drawRect) {
+        setState(() {
+          _shapeStartDesignMm = null;
+          _shapeCurrentDesignMm = null;
+          _activeSnapIndicatorDesignMm = null;
+        });
+        c.commitRectangleShape(start.dx, start.dy, end.dx, end.dy);
+        return;
+      }
       final w = (end.dx - start.dx).abs();
       final h = (end.dy - start.dy).abs();
       final pts = (w >= 0.5 && h >= 0.5)
@@ -1583,6 +1783,7 @@ class _StudioCanvasState extends State<StudioCanvas> {
               polygonSides: c.polygonSides,
               starMode: c.polygonStarMode,
               starInnerRatio: c.starInnerRatio,
+              rectCornerRadiusMm: c.rectCornerRadiusMm,
             )
           : const <Point2D>[];
       setState(() {
@@ -1617,6 +1818,44 @@ class _StudioCanvasState extends State<StudioCanvas> {
         );
         c.selectObjects(hits, additive: _isShiftPressed);
       }
+      return;
+    }
+
+    if (tool == StudioTool.pathEraser && _pathEraserStrokeDesignMm.isNotEmpty) {
+      final pts = _pathEraserStrokeDesignMm
+          .map((o) => Point2D(x: o.dx, y: o.dy))
+          .toList(growable: false);
+      setState(() {
+        _pathEraserStrokeDesignMm = const [];
+      });
+      c.applyPathEraserStroke(pts).then((count) {
+        if (!mounted) return;
+        final s = AppSettingsScope.stringsOf(context);
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(
+              count > 0
+                  ? s.pathEraserSuccessMessage(count)
+                  : s.pathEraserNoHitMessage,
+            ),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      });
+      return;
+    }
+
+    if (tool == StudioTool.drawPencil && _pencilStrokeDesignMm.isNotEmpty) {
+      final closed = _pencilNearClose && _pencilStrokeDesignMm.length >= 4;
+      final pts = _pencilStrokeDesignMm
+          .map((o) => Point2D(x: o.dx, y: o.dy))
+          .toList(growable: false);
+      setState(() {
+        _pencilStrokeDesignMm = const [];
+        _pencilNearClose = false;
+      });
+      c.commitFreehandPath(pts, closed: closed);
       return;
     }
 
@@ -1669,6 +1908,33 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (_activeSelectionHandle != null) {
+      final handle = _activeSelectionHandle!;
+      LastTransformRecord? rec;
+      if (handle == _SelectionHandleKind.rotate &&
+          _handleLiveAngleDeg.abs() > 0.1) {
+        rec = LastTransformRecord(
+          kind: LastTransformKind.rotate,
+          angleDeg: _handleLiveAngleDeg,
+        );
+      } else if (handle != _SelectionHandleKind.rotate &&
+          ((_handleLiveScaleX - 1.0).abs() > 0.01 ||
+              (_handleLiveScaleY - 1.0).abs() > 0.01)) {
+        rec = LastTransformRecord(
+          kind: LastTransformKind.scale,
+          scaleX: _handleLiveScaleX,
+          scaleY: _handleLiveScaleY,
+        );
+      }
+      _activeSelectionHandle = null;
+      _handleDragStartBoundsDesignMm = null;
+      _handleDragPivotDesignMm = null;
+      _handlePreviewLabel = null;
+      c.endSelectionTransform(record: rec);
+      setState(() {});
+      return;
+    }
+
     if (_isDraggingDesign) {
       final wasDrag = _dragMovedDesign;
       final wasTranslating = _isTranslatingSelected;
@@ -1713,6 +1979,13 @@ class _StudioCanvasState extends State<StudioCanvas> {
     if (_isDraggingAngleGizmo) {
       c.endAngleEdit();
     }
+    if (_activeSelectionHandle != null) {
+      _activeSelectionHandle = null;
+      _handleDragStartBoundsDesignMm = null;
+      _handleDragPivotDesignMm = null;
+      _handlePreviewLabel = null;
+      c.endSelectionTransform();
+    }
     if (_isDraggingDesign && _dragMovedDesign) {
       if (_isTranslatingSelected) {
         c.endObjectTranslate();
@@ -1747,6 +2020,10 @@ class _StudioCanvasState extends State<StudioCanvas> {
     _shapeCurrentDesignMm = null;
     _knifeStartDesignMm = null;
     _knifeCurrentDesignMm = null;
+    _pencilStrokeDesignMm = const [];
+    _pencilNearClose = false;
+    _pathEraserStrokeDesignMm = const [];
+    _pathEraserHoverLocal = null;
     _isDraggingBezierHandle = false;
     _bezierDownLocal = null;
     _isDraggingAngleGizmo = false;
@@ -1833,16 +2110,28 @@ class _StudioCanvasState extends State<StudioCanvas> {
               final shapePreviewPoints = (c.isVectorShapeTool &&
                       _shapeStartDesignMm != null &&
                       _shapeCurrentDesignMm != null)
-                  ? buildVectorPrimitiveRing(
-                      tool: c.activeTool,
-                      x0: _shapeStartDesignMm!.dx,
-                      y0: _shapeStartDesignMm!.dy,
-                      x1: _shapeCurrentDesignMm!.dx,
-                      y1: _shapeCurrentDesignMm!.dy,
-                      polygonSides: c.polygonSides,
-                      starMode: c.polygonStarMode,
-                      starInnerRatio: c.starInnerRatio,
-                    )
+                  ? (c.activeTool == StudioTool.drawLine
+                      ? [
+                          Point2D(
+                            x: _shapeStartDesignMm!.dx,
+                            y: _shapeStartDesignMm!.dy,
+                          ),
+                          Point2D(
+                            x: _shapeCurrentDesignMm!.dx,
+                            y: _shapeCurrentDesignMm!.dy,
+                          ),
+                        ]
+                      : buildVectorPrimitiveRing(
+                          tool: c.activeTool,
+                          x0: _shapeStartDesignMm!.dx,
+                          y0: _shapeStartDesignMm!.dy,
+                          x1: _shapeCurrentDesignMm!.dx,
+                          y1: _shapeCurrentDesignMm!.dy,
+                          polygonSides: c.polygonSides,
+                          starMode: c.polygonStarMode,
+                          starInnerRatio: c.starInnerRatio,
+                          rectCornerRadiusMm: c.rectCornerRadiusMm,
+                        ))
                   : null;
               final shapePreviewBoundsMm = (c.isVectorShapeTool &&
                       _shapeStartDesignMm != null &&
@@ -1854,7 +2143,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
                   : null;
               final shapePreviewLabel = shapePreviewBoundsMm == null
                   ? null
-                  : '${shapePreviewBoundsMm.width.toStringAsFixed(1)} × ${shapePreviewBoundsMm.height.toStringAsFixed(1)} mm';
+                  : (c.activeTool == StudioTool.drawLine
+                      ? '${(_shapeCurrentDesignMm! - _shapeStartDesignMm!).distance.toStringAsFixed(1)} mm'
+                      : '${shapePreviewBoundsMm.width.toStringAsFixed(1)} × ${shapePreviewBoundsMm.height.toStringAsFixed(1)} mm');
 
               return Column(
                 children: [
@@ -1946,6 +2237,12 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                   setState(
                                     () => _eraserHoverLocal = e.localPosition,
                                   );
+                                } else if (c.activeTool ==
+                                    StudioTool.pathEraser) {
+                                  setState(
+                                    () =>
+                                        _pathEraserHoverLocal = e.localPosition,
+                                  );
                                 } else if (c.isBezierTool) {
                                   final rawHover =
                                       vp.screenToDesignMm(e.localPosition);
@@ -2008,12 +2305,14 @@ class _StudioCanvasState extends State<StudioCanvas> {
                               onExit: (_) {
                                 widget.canvasController.setCursorMm(null);
                                 if (_eraserHoverLocal != null ||
+                                    _pathEraserHoverLocal != null ||
                                     _drawHoverDesignMm != null ||
                                     _isHoveringBezierClose ||
                                     _hoveredNodeHandle != null ||
                                     _hoveredSegmentTarget != null) {
                                   setState(() {
                                     _eraserHoverLocal = null;
+                                    _pathEraserHoverLocal = null;
                                     _drawHoverDesignMm = null;
                                     _isHoveringBezierClose = false;
                                     _hoveredNodeHandle = null;
@@ -2092,6 +2391,18 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                               _knifeStartDesignMm,
                                           knifeCurrentDesignMm:
                                               _knifeCurrentDesignMm,
+                                          pencilStrokeDesignMm:
+                                              _pencilStrokeDesignMm,
+                                          pencilNearClose: _pencilNearClose,
+                                          pathEraserStrokeDesignMm:
+                                              _pathEraserStrokeDesignMm,
+                                          pathEraserHoverLocal:
+                                              c.activeTool ==
+                                                      StudioTool.pathEraser
+                                                  ? _pathEraserHoverLocal
+                                                  : null,
+                                          pathEraserRadiusMm:
+                                              c.pathEraserRadiusMm,
                                           activeDrawTool: c.isDrawingTool
                                               ? c.activeTool
                                               : null,
@@ -2130,6 +2441,12 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                           angleGizmo: _activeAngleGizmo(vp),
                                           draggingAngleGizmo:
                                               _isDraggingAngleGizmo,
+                                          selectionHandles:
+                                              _activeSelectionHandles(vp),
+                                          activeSelectionHandle:
+                                              _activeSelectionHandle,
+                                          selectionHandlePreviewLabel:
+                                              _handlePreviewLabel,
                                         ),
                                       ),
                                     ),
@@ -2437,6 +2754,209 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                         ),
                                       ),
 
+                                    // Pencil / Freehand tool HUD (D)
+                                    if (c.activeTool == StudioTool.drawPencil)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Listener(
+                                            onPointerDown: (_) =>
+                                                _suppressNextCanvasPointerDown =
+                                                    true,
+                                            child: Container(
+                                              key: const ValueKey('pencil_hud'),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: cs.surface.withValues(
+                                                  alpha: 0.94,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: cs.primary,
+                                                ),
+                                              ),
+                                              child: Wrap(
+                                                spacing: 8,
+                                                runSpacing: 4,
+                                                crossAxisAlignment:
+                                                    WrapCrossAlignment.center,
+                                                children: [
+                                                  Container(
+                                                    width: 12,
+                                                    height: 12,
+                                                    decoration: BoxDecoration(
+                                                      color: Color(
+                                                        c.activeDrawColor.argb,
+                                                      ),
+                                                      shape: BoxShape.circle,
+                                                      border: Border.all(
+                                                        color: cs.outline,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    s.pencilHudHint,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: cs.onSurface,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    '${s.pencilSmoothLabel}:',
+                                                    style: TextStyle(
+                                                      fontSize: 10.5,
+                                                      color:
+                                                          cs.onSurfaceVariant,
+                                                    ),
+                                                  ),
+                                                  for (final tol in const [
+                                                    0.15,
+                                                    0.35,
+                                                    0.70,
+                                                  ])
+                                                    ChoiceChip(
+                                                      showCheckmark: false,
+                                                      label: Text(
+                                                        '${tol.toStringAsFixed(2)} mm',
+                                                        style: const TextStyle(
+                                                          fontSize: 10,
+                                                        ),
+                                                      ),
+                                                      selected:
+                                                          (c.pencilSmoothMm -
+                                                                      tol)
+                                                                  .abs() <
+                                                              0.05,
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      materialTapTargetSize:
+                                                          MaterialTapTargetSize
+                                                              .shrinkWrap,
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 4,
+                                                      ),
+                                                      onSelected: (_) => c
+                                                          .setPencilSmoothMm(
+                                                        tol,
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Path Eraser tool HUD (X)
+                                    if (c.activeTool == StudioTool.pathEraser)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Listener(
+                                            onPointerDown: (_) =>
+                                                _suppressNextCanvasPointerDown =
+                                                    true,
+                                            child: Container(
+                                              key: const ValueKey(
+                                                'path_eraser_hud',
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: cs.surface.withValues(
+                                                  alpha: 0.94,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: cs.primary,
+                                                ),
+                                              ),
+                                              child: Wrap(
+                                                spacing: 8,
+                                                runSpacing: 4,
+                                                crossAxisAlignment:
+                                                    WrapCrossAlignment.center,
+                                                children: [
+                                                  Icon(
+                                                    Icons
+                                                        .cleaning_services_outlined,
+                                                    size: 15,
+                                                    color: cs.primary,
+                                                  ),
+                                                  Text(
+                                                    s.pathEraserHudHint,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: cs.onSurface,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    '${s.pathEraserRadiusLabel}:',
+                                                    style: TextStyle(
+                                                      fontSize: 10.5,
+                                                      color:
+                                                          cs.onSurfaceVariant,
+                                                    ),
+                                                  ),
+                                                  for (final rad in const [
+                                                    1.0,
+                                                    2.0,
+                                                    4.0,
+                                                  ])
+                                                    ChoiceChip(
+                                                      showCheckmark: false,
+                                                      label: Text(
+                                                        '${rad.toStringAsFixed(0)} mm',
+                                                        style: const TextStyle(
+                                                          fontSize: 10,
+                                                        ),
+                                                      ),
+                                                      selected:
+                                                          (c.pathEraserRadiusMm -
+                                                                      rad)
+                                                                  .abs() <
+                                                              0.2,
+                                                      visualDensity:
+                                                          VisualDensity.compact,
+                                                      materialTapTargetSize:
+                                                          MaterialTapTargetSize
+                                                              .shrinkWrap,
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 4,
+                                                      ),
+                                                      onSelected: (_) => c
+                                                          .setPathEraserRadiusMm(
+                                                        rad,
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
                                     // Vector shape primitive HUD (U / O / P)
                                     if (c.isVectorShapeTool)
                                       Positioned(
@@ -2513,6 +3033,8 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                       c.polygonStarMode
                                                           ? s.shapeHintStar
                                                           : s.shapeHintPolygon,
+                                                    StudioTool.drawLine =>
+                                                      s.shapeHintLine,
                                                     _ => s.shapeHintRect,
                                                   },
                                                   style: TextStyle(
@@ -2521,6 +3043,80 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                     color: cs.onSurface,
                                                   ),
                                                 ),
+                                                if (c.activeTool ==
+                                                    StudioTool.drawRect)
+                                                  Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Text(
+                                                        '${s.rectCornerRadiusLabel}:',
+                                                        style: TextStyle(
+                                                          fontSize: 10.5,
+                                                          color: cs
+                                                              .onSurfaceVariant,
+                                                        ),
+                                                      ),
+                                                      IconButton(
+                                                        icon: const Icon(
+                                                          Icons.remove_rounded,
+                                                          size: 14,
+                                                        ),
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                        padding:
+                                                            EdgeInsets.zero,
+                                                        constraints:
+                                                            const BoxConstraints(
+                                                          minWidth: 22,
+                                                          minHeight: 22,
+                                                        ),
+                                                        onPressed: c
+                                                                    .rectCornerRadiusMm >
+                                                                0.05
+                                                            ? () => c
+                                                                .setRectCornerRadiusMm(
+                                                                  c.rectCornerRadiusMm -
+                                                                      1.0,
+                                                                )
+                                                            : null,
+                                                      ),
+                                                      Text(
+                                                        '${c.rectCornerRadiusMm.toStringAsFixed(0)} mm',
+                                                        style: const TextStyle(
+                                                          fontSize: 10.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                      ),
+                                                      IconButton(
+                                                        icon: const Icon(
+                                                          Icons.add_rounded,
+                                                          size: 14,
+                                                        ),
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                        padding:
+                                                            EdgeInsets.zero,
+                                                        constraints:
+                                                            const BoxConstraints(
+                                                          minWidth: 22,
+                                                          minHeight: 22,
+                                                        ),
+                                                        onPressed: c
+                                                                    .rectCornerRadiusMm <
+                                                                20.0
+                                                            ? () => c
+                                                                .setRectCornerRadiusMm(
+                                                                  c.rectCornerRadiusMm +
+                                                                      1.0,
+                                                                )
+                                                            : null,
+                                                      ),
+                                                    ],
+                                                  ),
                                                 if (c.activeTool ==
                                                     StudioTool.drawPolygon) ...[
                                                   ChoiceChip(
@@ -3143,6 +3739,87 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                       ),
                                                     ),
                                                   ),
+                                                if (c.selectedNodeHandle !=
+                                                    null)
+                                                  Listener(
+                                                    onPointerDown: (_) =>
+                                                        _suppressNextCanvasPointerDown =
+                                                            true,
+                                                    child: FilledButton.tonalIcon(
+                                                      key: const ValueKey(
+                                                        'node_edit_break_btn',
+                                                      ),
+                                                      onPressed: c
+                                                              .canBreakSelectedNode()
+                                                          ? c.breakPathAtSelectedNode
+                                                          : null,
+                                                      icon: const Icon(
+                                                        Icons.call_split_rounded,
+                                                        size: 14,
+                                                      ),
+                                                      label: Text(
+                                                        s.nodeBreakAction,
+                                                        style: const TextStyle(
+                                                          fontSize: 10.5,
+                                                        ),
+                                                      ),
+                                                      style: FilledButton
+                                                          .styleFrom(
+                                                        visualDensity:
+                                                            VisualDensity
+                                                                .compact,
+                                                        minimumSize:
+                                                            const Size(0, 24),
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                          horizontal: 8,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (c.canJoinNodes)
+                                                  Listener(
+                                                    onPointerDown: (_) =>
+                                                        _suppressNextCanvasPointerDown =
+                                                            true,
+                                                    child: Tooltip(
+                                                      message: s.nodeJoinTooltip,
+                                                      child: FilledButton
+                                                          .tonalIcon(
+                                                        key: const ValueKey(
+                                                          'node_edit_join_btn',
+                                                        ),
+                                                        onPressed: c
+                                                            .joinSelectedPathsOrEndpoints,
+                                                        icon: const Icon(
+                                                          Icons
+                                                              .call_merge_rounded,
+                                                          size: 14,
+                                                        ),
+                                                        label: Text(
+                                                          s.nodeJoinAction,
+                                                          style:
+                                                              const TextStyle(
+                                                            fontSize: 10.5,
+                                                          ),
+                                                        ),
+                                                        style: FilledButton
+                                                            .styleFrom(
+                                                          visualDensity:
+                                                              VisualDensity
+                                                                  .compact,
+                                                          minimumSize:
+                                                              const Size(0, 24),
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                            horizontal: 8,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
                                               ],
                                             ),
                                           ),
@@ -3271,12 +3948,53 @@ class _StudioCanvasState extends State<StudioCanvas> {
     );
   }
 
+  _SelectionBoxHandleSet? _activeSelectionHandles(_StudioViewport vp) {
+    final c = widget.controller;
+    if (c.activeTool != StudioTool.select ||
+        !c.hasUnlockedSelection ||
+        _isDraggingDesign) {
+      return null;
+    }
+    final b = c.unlockedSelectionBoundsDesignMm();
+    if (b == null) return null;
+    final tl = vp.designMmToScreen(b.minX, b.minY);
+    final br = vp.designMmToScreen(b.maxX, b.maxY);
+    final rect = Rect.fromPoints(tl, br);
+    final topMid = Offset(rect.center.dx, rect.top);
+    final rotateKnob = Offset(rect.center.dx, rect.top - 22.0);
+    return _SelectionBoxHandleSet(
+      rect: rect,
+      nw: rect.topLeft,
+      ne: rect.topRight,
+      se: rect.bottomRight,
+      sw: rect.bottomLeft,
+      topMid: topMid,
+      rotateKnob: rotateKnob,
+      boundsDesignMm: b,
+    );
+  }
+
+  _SelectionHandleKind? _hitTestSelectionHandle(
+    Offset localPos,
+    _SelectionBoxHandleSet h,
+  ) {
+    const r = 10.0;
+    if ((localPos - h.rotateKnob).distance <= r) return _SelectionHandleKind.rotate;
+    if ((localPos - h.nw).distance <= r) return _SelectionHandleKind.nw;
+    if ((localPos - h.ne).distance <= r) return _SelectionHandleKind.ne;
+    if ((localPos - h.se).distance <= r) return _SelectionHandleKind.se;
+    if ((localPos - h.sw).distance <= r) return _SelectionHandleKind.sw;
+    return null;
+  }
+
   MouseCursor _cursorForTool(StudioTool tool) {
     if (_isPanning) return SystemMouseCursors.grabbing;
     return switch (tool) {
       StudioTool.pan => SystemMouseCursors.grab,
       StudioTool.boxSelect => SystemMouseCursors.precise,
       StudioTool.eraser => SystemMouseCursors.none,
+      StudioTool.pathEraser => SystemMouseCursors.none,
+      StudioTool.drawPencil => SystemMouseCursors.precise,
       StudioTool.nodeEdit =>
         (_isDraggingNode || _hoveredNodeHandle != null)
             ? SystemMouseCursors.move
@@ -3292,7 +4010,8 @@ class _StudioCanvasState extends State<StudioCanvas> {
       StudioTool.drawBezier ||
       StudioTool.drawRect ||
       StudioTool.drawEllipse ||
-      StudioTool.drawPolygon =>
+      StudioTool.drawPolygon ||
+      StudioTool.drawLine =>
         SystemMouseCursors.precise,
       _ => SystemMouseCursors.basic,
     };
@@ -3528,6 +4247,11 @@ class _StudioCanvasPainter extends CustomPainter {
     required this.eraserRadiusPx,
     this.knifeStartDesignMm,
     this.knifeCurrentDesignMm,
+    this.pencilStrokeDesignMm = const [],
+    this.pencilNearClose = false,
+    this.pathEraserStrokeDesignMm = const [],
+    this.pathEraserHoverLocal,
+    this.pathEraserRadiusMm = 2.0,
     required this.activeDrawTool,
     required this.draftPoints,
     required this.bezierDraftAnchors,
@@ -3547,6 +4271,9 @@ class _StudioCanvasPainter extends CustomPainter {
     required this.showNeedleDrops,
     this.angleGizmo,
     this.draggingAngleGizmo = false,
+    this.selectionHandles,
+    this.activeSelectionHandle,
+    this.selectionHandlePreviewLabel,
   }) : super(repaint: simulatorVisible ? simulatorStitchNotifier : null);
 
   final _StudioViewport viewport;
@@ -3573,6 +4300,11 @@ class _StudioCanvasPainter extends CustomPainter {
   final double eraserRadiusPx;
   final Offset? knifeStartDesignMm;
   final Offset? knifeCurrentDesignMm;
+  final List<Offset> pencilStrokeDesignMm;
+  final bool pencilNearClose;
+  final List<Offset> pathEraserStrokeDesignMm;
+  final Offset? pathEraserHoverLocal;
+  final double pathEraserRadiusMm;
   final StudioTool? activeDrawTool;
   final List<Point2D> draftPoints;
   final List<BezierAnchor> bezierDraftAnchors;
@@ -3593,6 +4325,9 @@ class _StudioCanvasPainter extends CustomPainter {
   final ({String objectId, Point2D center, Offset pA, Offset pB, double angleDeg})?
       angleGizmo;
   final bool draggingAngleGizmo;
+  final _SelectionBoxHandleSet? selectionHandles;
+  final _SelectionHandleKind? activeSelectionHandle;
+  final String? selectionHandlePreviewLabel;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -4006,11 +4741,59 @@ class _StudioCanvasPainter extends CustomPainter {
       _paintBezierDraft(canvas);
     }
 
-    // 5c. Vector shape primitive live drag preview (U / O / P)
+    // 5c. Vector shape primitive live drag preview (U / O / P / L)
     if (shapePreviewPoints != null &&
-        shapePreviewPoints!.length >= 3 &&
+        shapePreviewPoints!.length >= 2 &&
         shapePreviewBoundsMm != null) {
-      _paintShapePreview(canvas);
+      if (shapePreviewPoints!.length == 2) {
+        final a = viewport.designMmToScreen(
+          shapePreviewPoints![0].x,
+          shapePreviewPoints![0].y,
+        );
+        final b = viewport.designMmToScreen(
+          shapePreviewPoints![1].x,
+          shapePreviewPoints![1].y,
+        );
+        canvas.drawLine(
+          a,
+          b,
+          Paint()
+            ..color = drawColor
+            ..strokeWidth = 2.2
+            ..strokeCap = StrokeCap.round,
+        );
+        if (shapePreviewLabel != null) {
+          final tp = TextPainter(
+            text: TextSpan(
+              text: shapePreviewLabel,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            textDirection: TextDirection.ltr,
+          )..layout();
+          final mid = Offset((a.dx + b.dx) * 0.5, (a.dy + b.dy) * 0.5 - 16);
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromCenter(
+                center: mid,
+                width: tp.width + 10,
+                height: tp.height + 4,
+              ),
+              const Radius.circular(4),
+            ),
+            Paint()..color = const Color(0xDD0F172A),
+          );
+          tp.paint(
+            canvas,
+            Offset(mid.dx - tp.width * 0.5, mid.dy - tp.height * 0.5),
+          );
+        }
+      } else {
+        _paintShapePreview(canvas);
+      }
     }
 
     // 6. Box-select marquee
@@ -4090,6 +4873,88 @@ class _StudioCanvasPainter extends CustomPainter {
       canvas.drawCircle(p0, 4.0, endBorder);
       canvas.drawCircle(p1, 4.0, endFill);
       canvas.drawCircle(p1, 4.0, endBorder);
+    }
+
+    // 7c. Pencil / Freehand live stroke preview
+    if (pencilStrokeDesignMm.length >= 2) {
+      final path = Path();
+      final p0 = viewport.designMmToScreen(
+        pencilStrokeDesignMm.first.dx,
+        pencilStrokeDesignMm.first.dy,
+      );
+      path.moveTo(p0.dx, p0.dy);
+      for (var i = 1; i < pencilStrokeDesignMm.length; i++) {
+        final pi = viewport.designMmToScreen(
+          pencilStrokeDesignMm[i].dx,
+          pencilStrokeDesignMm[i].dy,
+        );
+        path.lineTo(pi.dx, pi.dy);
+      }
+      if (pencilNearClose) path.close();
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = drawColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+      if (pencilNearClose) {
+        canvas.drawCircle(
+          p0,
+          7.0,
+          Paint()
+            ..color = const Color(0xFF14B8A6)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0,
+        );
+      }
+    }
+
+    // 7d. Path Eraser brush cursor & swept trail preview
+    if (pathEraserStrokeDesignMm.isNotEmpty) {
+      final rPx = math.max(4.0, pathEraserRadiusMm * viewport.pxPerMm);
+      final trail = Path();
+      final p0 = viewport.designMmToScreen(
+        pathEraserStrokeDesignMm.first.dx,
+        pathEraserStrokeDesignMm.first.dy,
+      );
+      trail.moveTo(p0.dx, p0.dy);
+      for (var i = 1; i < pathEraserStrokeDesignMm.length; i++) {
+        final pi = viewport.designMmToScreen(
+          pathEraserStrokeDesignMm[i].dx,
+          pathEraserStrokeDesignMm[i].dy,
+        );
+        trail.lineTo(pi.dx, pi.dy);
+      }
+      canvas.drawPath(
+        trail,
+        Paint()
+          ..color = const Color(0x44EF4444)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = rPx * 2.0
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+    if (pathEraserHoverLocal != null) {
+      final rPx = math.max(4.0, pathEraserRadiusMm * viewport.pxPerMm);
+      canvas.drawCircle(
+        pathEraserHoverLocal!,
+        rPx,
+        Paint()
+          ..color = const Color(0x22EF4444)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawCircle(
+        pathEraserHoverLocal!,
+        rPx,
+        Paint()
+          ..color = const Color(0xFFEF4444)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6,
+      );
     }
 
     // 8. Smart Guide alignment lines (amber origin, teal hoop center, cyan sibling)
@@ -4193,6 +5058,77 @@ class _StudioCanvasPainter extends CustomPainter {
       );
       canvas.drawRRect(pill, Paint()..color = const Color(0xDD0F172A));
       tp.paint(canvas, Offset(mid.dx - tp.width * 0.5, mid.dy - 14 - tp.height * 0.5));
+    }
+
+    // 11. Per-object resize & rotate bounding-box handles
+    final sh = selectionHandles;
+    if (sh != null) {
+      final boxPaint = Paint()
+        ..color = const Color(0xFF06B6D4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.25;
+      _drawDashedScreenLine(canvas, sh.nw, sh.ne, boxPaint);
+      _drawDashedScreenLine(canvas, sh.ne, sh.se, boxPaint);
+      _drawDashedScreenLine(canvas, sh.se, sh.sw, boxPaint);
+      _drawDashedScreenLine(canvas, sh.sw, sh.nw, boxPaint);
+
+      // Stem + rotation handle knob
+      canvas.drawLine(sh.topMid, sh.rotateKnob, boxPaint);
+      final knobFill = Paint()
+        ..color = activeSelectionHandle == _SelectionHandleKind.rotate
+            ? const Color(0xFF06B6D4)
+            : Colors.white
+        ..style = PaintingStyle.fill;
+      canvas.drawCircle(sh.rotateKnob, 5.5, knobFill);
+      canvas.drawCircle(sh.rotateKnob, 5.5, boxPaint..strokeWidth = 1.6);
+
+      // 4 corner resize squares
+      final cornerEntries = [
+        (_SelectionHandleKind.nw, sh.nw),
+        (_SelectionHandleKind.ne, sh.ne),
+        (_SelectionHandleKind.se, sh.se),
+        (_SelectionHandleKind.sw, sh.sw),
+      ];
+      for (final (kind, pt) in cornerEntries) {
+        final r = Rect.fromCenter(center: pt, width: 8.0, height: 8.0);
+        canvas.drawRect(
+          r,
+          Paint()
+            ..color = activeSelectionHandle == kind
+                ? const Color(0xFF06B6D4)
+                : Colors.white
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawRect(r, boxPaint..strokeWidth = 1.5);
+      }
+
+      if (selectionHandlePreviewLabel != null) {
+        final tp = TextPainter(
+          text: TextSpan(
+            text: selectionHandlePreviewLabel,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        final center = Offset(sh.rect.center.dx, sh.rect.bottom + 18.0);
+        final pill = RRect.fromRectAndRadius(
+          Rect.fromCenter(
+            center: center,
+            width: tp.width + 12,
+            height: tp.height + 6,
+          ),
+          const Radius.circular(4),
+        );
+        canvas.drawRRect(pill, Paint()..color = const Color(0xDD0F172A));
+        tp.paint(
+          canvas,
+          Offset(center.dx - tp.width * 0.5, center.dy - tp.height * 0.5),
+        );
+      }
     }
   }
 
@@ -4938,6 +5874,14 @@ class _StudioCanvasPainter extends CustomPainter {
         oldDelegate.eraserRadiusPx != eraserRadiusPx ||
         oldDelegate.knifeStartDesignMm != knifeStartDesignMm ||
         oldDelegate.knifeCurrentDesignMm != knifeCurrentDesignMm ||
+        !listEquals(oldDelegate.pencilStrokeDesignMm, pencilStrokeDesignMm) ||
+        oldDelegate.pencilNearClose != pencilNearClose ||
+        !listEquals(
+          oldDelegate.pathEraserStrokeDesignMm,
+          pathEraserStrokeDesignMm,
+        ) ||
+        oldDelegate.pathEraserHoverLocal != pathEraserHoverLocal ||
+        oldDelegate.pathEraserRadiusMm != pathEraserRadiusMm ||
         oldDelegate.activeDrawTool != activeDrawTool ||
         !listEquals(oldDelegate.draftPoints, draftPoints) ||
         !listEquals(oldDelegate.bezierDraftAnchors, bezierDraftAnchors) ||
@@ -4957,7 +5901,10 @@ class _StudioCanvasPainter extends CustomPainter {
         oldDelegate.showNeedleDrops != showNeedleDrops ||
         oldDelegate.angleGizmo?.angleDeg != angleGizmo?.angleDeg ||
         oldDelegate.angleGizmo?.pA != angleGizmo?.pA ||
-        oldDelegate.draggingAngleGizmo != draggingAngleGizmo;
+        oldDelegate.draggingAngleGizmo != draggingAngleGizmo ||
+        oldDelegate.selectionHandles?.rect != selectionHandles?.rect ||
+        oldDelegate.activeSelectionHandle != activeSelectionHandle ||
+        oldDelegate.selectionHandlePreviewLabel != selectionHandlePreviewLabel;
   }
 }
 

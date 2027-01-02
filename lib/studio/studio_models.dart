@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
 import '../exporters/brother_palette.dart';
@@ -625,6 +625,7 @@ Map<String, dynamic> _studioItemToJson(StudioItem item) {
     if (item.groupId != null) 'groupId': item.groupId,
     if (item.bezierPath != null) 'bezierPath': item.bezierPath!.toJson(),
     if (item.textMeta != null) 'textMeta': item.textMeta!.toJson(),
+    if (item.rectMeta != null) 'rectMeta': item.rectMeta!.toJson(),
     if (item.threadBrand != ThreadBrand.brother)
       'threadBrand': item.threadBrand.id,
     if (item.threadCode != null) 'threadCode': item.threadCode,
@@ -693,6 +694,9 @@ StudioItem _studioItemFromJson(Map<String, dynamic> json) {
     textMeta: json['textMeta'] is Map<String, dynamic>
         ? StudioTextMeta.fromJson(json['textMeta'] as Map<String, dynamic>)
         : null,
+    rectMeta: json['rectMeta'] is Map<String, dynamic>
+        ? StudioRectMeta.fromJson(json['rectMeta'] as Map<String, dynamic>)
+        : null,
     threadBrand: ThreadBrand.fromId(json['threadBrand'] as String?),
     threadCode:
         json['threadCode'] is String ? json['threadCode'] as String : null,
@@ -722,16 +726,69 @@ enum VectorAlignment {
   bottom,
 }
 
+/// Z-order arrange actions (`Object → Arrange`).
+enum ZOrderAction {
+  bringToFront,
+  bringForward,
+  sendBackward,
+  sendToBack,
+}
+
+/// Distribution options (`Object → Distribute` + Inspector).
+enum VectorDistribution {
+  horizontalCenters,
+  horizontalSpacing,
+  verticalCenters,
+  verticalSpacing,
+}
+
+/// Kind of last transform recorded for `Transform Again` (`Ctrl+Alt+D`).
+enum LastTransformKind {
+  translate,
+  scale,
+  rotate,
+  shear,
+  duplicate,
+}
+
+/// Snapshot of the last transform applied to selected objects.
+class LastTransformRecord {
+  const LastTransformRecord({
+    required this.kind,
+    this.dx = 0.0,
+    this.dy = 0.0,
+    this.scaleX = 1.0,
+    this.scaleY = 1.0,
+    this.angleDeg = 0.0,
+    this.shearXDeg = 0.0,
+    this.shearYDeg = 0.0,
+    this.duplicateOffsetMm = 3.0,
+  });
+
+  final LastTransformKind kind;
+  final double dx;
+  final double dy;
+  final double scaleX;
+  final double scaleY;
+  final double angleDeg;
+  final double shearXDeg;
+  final double shearYDeg;
+  final double duplicateOffsetMm;
+}
+
 /// Active interactive tool on the docked studio toolbar.
 enum StudioTool {
   select,
   nodeEdit,
   boxSelect,
   eraser,
+  pathEraser,
   drawBezier,
+  drawPencil,
   drawRect,
   drawEllipse,
   drawPolygon,
+  drawLine,
   pan,
   drawRunning,
   drawSatin,
@@ -843,6 +900,108 @@ List<Point2D> buildPolygonOrStarRing(
   }, growable: false);
 }
 
+/// Editable rounded-rectangle metadata persisted in `.ostitch` v3 JSON.
+class StudioRectMeta {
+  const StudioRectMeta({
+    required this.x,
+    required this.y,
+    required this.widthMm,
+    required this.heightMm,
+    this.cornerRadiusMm = 0.0,
+  });
+
+  final double x;
+  final double y;
+  final double widthMm;
+  final double heightMm;
+  final double cornerRadiusMm;
+
+  double get maxCornerRadiusMm => math.max(0.0, math.min(widthMm, heightMm) * 0.5);
+
+  StudioRectMeta copyWith({
+    double? x,
+    double? y,
+    double? widthMm,
+    double? heightMm,
+    double? cornerRadiusMm,
+  }) =>
+      StudioRectMeta(
+        x: x ?? this.x,
+        y: y ?? this.y,
+        widthMm: widthMm ?? this.widthMm,
+        heightMm: heightMm ?? this.heightMm,
+        cornerRadiusMm: cornerRadiusMm ?? this.cornerRadiusMm,
+      );
+
+  StudioRectMeta translate(double dx, double dy) =>
+      copyWith(x: x + dx, y: y + dy);
+
+  StudioRectMeta flip({
+    required double pivotX,
+    required double pivotY,
+    required bool horizontal,
+  }) =>
+      horizontal
+          ? copyWith(x: 2.0 * pivotX - (x + widthMm))
+          : copyWith(y: 2.0 * pivotY - (y + heightMm));
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'x': x,
+        'y': y,
+        'widthMm': widthMm,
+        'heightMm': heightMm,
+        'cornerRadiusMm': cornerRadiusMm,
+      };
+
+  factory StudioRectMeta.fromJson(Map<String, dynamic> json) {
+    return StudioRectMeta(
+      x: _readDouble(json['x'], 0.0),
+      y: _readDouble(json['y'], 0.0),
+      widthMm: math.max(0.1, _readDouble(json['widthMm'], 10.0)),
+      heightMm: math.max(0.1, _readDouble(json['heightMm'], 10.0)),
+      cornerRadiusMm: math.max(0.0, _readDouble(json['cornerRadiusMm'], 0.0)),
+    );
+  }
+}
+
+/// Generates a closed rounded-rectangle ring (delegating to [buildRectangleRing]
+/// when [cornerRadiusMm] <= `1e-4`).
+List<Point2D> buildRoundedRectangleRing(
+  double x0,
+  double y0,
+  double x1,
+  double y1, {
+  double cornerRadiusMm = 0.0,
+  int arcStepsPerCorner = 6,
+}) {
+  final left = math.min(x0, x1);
+  final right = math.max(x0, x1);
+  final top = math.min(y0, y1);
+  final bottom = math.max(y0, y1);
+  final w = right - left;
+  final h = bottom - top;
+  final maxR = math.max(0.0, math.min(w, h) * 0.5);
+  final r = cornerRadiusMm.clamp(0.0, maxR);
+  if (r <= 1e-4) {
+    return buildRectangleRing(x0, y0, x1, y1);
+  }
+  final steps = arcStepsPerCorner.clamp(2, 16);
+  final pts = <Point2D>[];
+  void addCorner(double cx, double cy, double startRad, double endRad) {
+    for (var i = 0; i <= steps; i++) {
+      final a = startRad + (endRad - startRad) * (i / steps);
+      pts.add(Point2D(x: cx + r * math.cos(a), y: cy + r * math.sin(a)));
+    }
+  }
+
+  // Top-right, bottom-right, bottom-left, top-left (clockwise in screen Y-down)
+  addCorner(right - r, top + r, -math.pi * 0.5, 0.0);
+  addCorner(right - r, bottom - r, 0.0, math.pi * 0.5);
+  addCorner(left + r, bottom - r, math.pi * 0.5, math.pi);
+  addCorner(left + r, top + r, math.pi, math.pi * 1.5);
+  return pts;
+}
+
 /// Dispatches a vector shape primitive drag box to its millimeter ring builder.
 List<Point2D> buildVectorPrimitiveRing({
   required StudioTool tool,
@@ -854,9 +1013,16 @@ List<Point2D> buildVectorPrimitiveRing({
   bool starMode = false,
   double starInnerRatio = 0.45,
   int ellipseSegments = 48,
+  double rectCornerRadiusMm = 0.0,
 }) {
   return switch (tool) {
-    StudioTool.drawRect => buildRectangleRing(x0, y0, x1, y1),
+    StudioTool.drawRect => buildRoundedRectangleRing(
+        x0,
+        y0,
+        x1,
+        y1,
+        cornerRadiusMm: rectCornerRadiusMm,
+      ),
     StudioTool.drawEllipse =>
       buildEllipseRing(x0, y0, x1, y1, segments: ellipseSegments),
     StudioTool.drawPolygon => buildPolygonOrStarRing(
@@ -884,6 +1050,7 @@ class StudioItem {
     this.groupId,
     this.bezierPath,
     this.textMeta,
+    this.rectMeta,
     this.threadBrand = ThreadBrand.brother,
     this.threadCode,
     this.threadName,
@@ -899,6 +1066,7 @@ class StudioItem {
   final String? groupId;
   final StudioBezierPath? bezierPath;
   final StudioTextMeta? textMeta;
+  final StudioRectMeta? rectMeta;
   final ThreadBrand threadBrand;
   final String? threadCode;
   final String? threadName;
@@ -940,6 +1108,7 @@ class StudioItem {
     Object? groupId = _unset,
     Object? bezierPath = _unset,
     Object? textMeta = _unset,
+    Object? rectMeta = _unset,
     ThreadBrand? threadBrand,
     Object? threadCode = _unset,
     Object? threadName = _unset,
@@ -959,6 +1128,9 @@ class StudioItem {
       textMeta: identical(textMeta, _unset)
           ? this.textMeta
           : textMeta as StudioTextMeta?,
+      rectMeta: identical(rectMeta, _unset)
+          ? this.rectMeta
+          : rectMeta as StudioRectMeta?,
       threadBrand: threadBrand ?? this.threadBrand,
       threadCode: identical(threadCode, _unset)
           ? this.threadCode
@@ -1665,6 +1837,105 @@ StudioObject flipStudioObject(
   return copyStudioObject(obj, polygons: polygons, satinRails: nextRails);
 }
 
+StudioObject _mapStudioObjectPoints(
+  StudioObject obj,
+  Point2D Function(Point2D) map,
+) {
+  final polygons = obj.polygons
+      .map((poly) {
+        final nextOuter = poly.outer.map(map).toList(growable: false);
+        final nextHoles = poly.holes
+            .map((h) => Ring2D(points: h.points.map(map).toList(growable: false)))
+            .toList(growable: false);
+        double area = poly.areaMm2;
+        if (area >= 0) {
+          final holeA = nextHoles.fold<double>(
+            0.0,
+            (sum, h) => sum + computeRingAreaMm2(h.points),
+          );
+          area = math.max(0.0, computeRingAreaMm2(nextOuter) - holeA);
+        }
+        return Polygon2D(outer: nextOuter, holes: nextHoles, areaMm2: area);
+      })
+      .toList(growable: false);
+
+  final sr = obj.satinRails;
+  final nextRails = sr == null
+      ? null
+      : SatinRails(
+          railA: sr.railA.map(map).toList(growable: false),
+          railB: sr.railB.map(map).toList(growable: false),
+          rungs: sr.rungs
+              .map((r) => Ring2D(points: r.points.map(map).toList(growable: false)))
+              .toList(growable: false),
+          reverseMode: sr.reverseMode,
+        );
+
+  return copyStudioObject(obj, polygons: polygons, satinRails: nextRails);
+}
+
+/// Scales all polygon vertices and satin rails of [obj] around
+/// `(pivotX, pivotY)`.
+StudioObject scaleStudioObject(
+  StudioObject obj, {
+  required double pivotX,
+  required double pivotY,
+  required double scaleX,
+  required double scaleY,
+}) {
+  return _mapStudioObjectPoints(
+    obj,
+    (p) => Point2D(
+      x: pivotX + (p.x - pivotX) * scaleX,
+      y: pivotY + (p.y - pivotY) * scaleY,
+    ),
+  );
+}
+
+/// Rotates all polygon vertices and satin rails of [obj] clockwise by
+/// [angleDeg] around `(pivotX, pivotY)`.
+StudioObject rotateStudioObject(
+  StudioObject obj, {
+  required double pivotX,
+  required double pivotY,
+  required double angleDeg,
+}) {
+  if (angleDeg.abs() < 1e-6) return obj;
+  final rad = angleDeg * math.pi / 180.0;
+  final cosA = math.cos(rad);
+  final sinA = math.sin(rad);
+  return _mapStudioObjectPoints(obj, (p) {
+    final dx = p.x - pivotX;
+    final dy = p.y - pivotY;
+    return Point2D(
+      x: pivotX + dx * cosA - dy * sinA,
+      y: pivotY + dx * sinA + dy * cosA,
+    );
+  });
+}
+
+/// Shears (skews) all polygon vertices and satin rails of [obj] around
+/// `(pivotX, pivotY)`, clamping angles to `[-60°, 60°]`.
+StudioObject shearStudioObject(
+  StudioObject obj, {
+  required double pivotX,
+  required double pivotY,
+  double shearXDeg = 0.0,
+  double shearYDeg = 0.0,
+}) {
+  final kx = math.tan(shearXDeg.clamp(-60.0, 60.0) * math.pi / 180.0);
+  final ky = math.tan(shearYDeg.clamp(-60.0, 60.0) * math.pi / 180.0);
+  if (kx.abs() < 1e-6 && ky.abs() < 1e-6) return obj;
+  return _mapStudioObjectPoints(obj, (p) {
+    final dx = p.x - pivotX;
+    final dy = p.y - pivotY;
+    return Point2D(
+      x: pivotX + dx + kx * dy,
+      y: pivotY + dy + ky * dx,
+    );
+  });
+}
+
 /// Total editable vertex count across all outer rings, holes, and satin rails.
 int objectVertexCount(StudioObject obj) {
   var count = 0;
@@ -2084,6 +2355,82 @@ Set<String> findObjectsTouchedByBrush(
   return matched;
 }
 
+/// Erases sub-segments of an open polyline [pts] that lie within [radiusMm]
+/// of any segment along the swept [brushPts] stroke, returning surviving open
+/// sub-polylines (`length >= 2`, arc length `>= 0.25 mm`).
+List<List<Point2D>> eraseOpenPolylineWithBrush(
+  List<Point2D> pts,
+  List<Point2D> brushPts,
+  double radiusMm,
+) {
+  if (pts.length < 2 || brushPts.isEmpty || radiusMm <= 0.0) {
+    return pts.length >= 2 ? [pts] : const [];
+  }
+
+  bool isErased(Point2D p) {
+    if (brushPts.length == 1) {
+      final b = brushPts.first;
+      final dx = p.x - b.x;
+      final dy = p.y - b.y;
+      return dx * dx + dy * dy <= radiusMm * radiusMm;
+    }
+    for (var i = 0; i < brushPts.length - 1; i++) {
+      final a = brushPts[i];
+      final b = brushPts[i + 1];
+      if (_distanceToSegment(p.x, p.y, a.x, a.y, b.x, b.y) <= radiusMm) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Resample open polyline at fine step so partial erasures cut crisply.
+  final step = math.max(0.2, math.min(0.5, radiusMm * 0.25));
+  final samples = <Point2D>[pts.first];
+  for (var i = 0; i < pts.length - 1; i++) {
+    final a = pts[i];
+    final b = pts[i + 1];
+    final dx = b.x - a.x;
+    final dy = b.y - a.y;
+    final segLen = math.sqrt(dx * dx + dy * dy);
+    if (segLen < 1e-6) continue;
+    final sub = math.max(1, (segLen / step).ceil());
+    for (var k = 1; k <= sub; k++) {
+      final t = k / sub;
+      samples.add(Point2D(x: a.x + dx * t, y: a.y + dy * t));
+    }
+  }
+
+  final pieces = <List<Point2D>>[];
+  var current = <Point2D>[];
+  var anyErased = false;
+  for (final s in samples) {
+    if (isErased(s)) {
+      anyErased = true;
+      if (current.length >= 2) {
+        pieces.add(current);
+      }
+      current = <Point2D>[];
+    } else {
+      current.add(s);
+    }
+  }
+  if (current.length >= 2) {
+    pieces.add(current);
+  }
+  if (!anyErased) return [pts];
+
+  return pieces.where((piece) {
+    var len = 0.0;
+    for (var i = 0; i < piece.length - 1; i++) {
+      final dx = piece[i + 1].x - piece[i].x;
+      final dy = piece[i + 1].y - piece[i].y;
+      len += math.sqrt(dx * dx + dy * dy);
+    }
+    return len >= 0.25;
+  }).toList(growable: false);
+}
+
 /// Sanitizes an embroidery design label for the 16-byte PEC `LA:` header.
 String sanitizeDesignLabel(String raw) {
   final cleaned = raw.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9_\- ]'), '_');
@@ -2159,4 +2506,37 @@ Uint8List createSampleEmblemPng() {
   );
 
   return img.encodePng(image);
+}
+
+/// Cross-tab safe internal clipboard storing copied/cut [StudioItem]s already
+/// transformed into design-mm space so pasting works identically across tabs.
+class StudioClipboard extends ChangeNotifier {
+  StudioClipboard._();
+
+  static final StudioClipboard instance = StudioClipboard._();
+
+  List<StudioItem> _items = const [];
+  int _pasteCount = 0;
+
+  List<StudioItem> get items => List.unmodifiable(_items);
+  int get pasteCount => _pasteCount;
+  bool get isEmpty => _items.isEmpty;
+  bool get isNotEmpty => _items.isNotEmpty;
+
+  void setItems(List<StudioItem> items) {
+    _items = List<StudioItem>.unmodifiable(items);
+    _pasteCount = 0;
+    notifyListeners();
+  }
+
+  void incrementPasteCount() {
+    _pasteCount += 1;
+  }
+
+  void clear() {
+    if (_items.isEmpty && _pasteCount == 0) return;
+    _items = const [];
+    _pasteCount = 0;
+    notifyListeners();
+  }
 }

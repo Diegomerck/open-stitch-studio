@@ -29,10 +29,13 @@ class FakeStudioEngine implements StudioEngine {
   int exportExpCalls = 0;
   int booleanCalls = 0;
   rust_bool.BooleanOpKind? lastBooleanOp;
+  int pathfinderCalls = 0;
+  rust_bool.PathfinderOpKind? lastPathfinderOp;
   int simplifyCalls = 0;
   double? lastSimplifyToleranceMm;
   int offsetCalls = 0;
   double? lastOffsetDeltaMm;
+  int expandStrokeCalls = 0;
   int knifeCalls = 0;
   int exportSvgCalls = 0;
   int generateTextCalls = 0;
@@ -396,6 +399,76 @@ class FakeStudioEngine implements StudioEngine {
             areaMm2: computeRingAreaMm2(outer),
           ),
         ];
+      case rust_bool.BooleanOpKind.exclude:
+        final first = subject.first;
+        final holePts = clip.first.outer;
+        return [
+          rust.Polygon2D(
+            outer: first.outer,
+            holes: [...first.holes, rust.Ring2D(points: holePts)],
+            areaMm2: math.max(
+              0.0,
+              computeRingAreaMm2(first.outer) - computeRingAreaMm2(holePts),
+            ),
+          ),
+          clip.first,
+        ];
+    }
+  }
+
+  @override
+  Future<List<rust_bool.PathfinderPiece>> pathfinderPolygons({
+    required List<rust_bool.PathfinderLayerInput> layers,
+    required rust_bool.PathfinderOpKind op,
+  }) async {
+    pathfinderCalls++;
+    lastPathfinderOp = op;
+    if (layers.isEmpty) return const [];
+    switch (op) {
+      case rust_bool.PathfinderOpKind.divide:
+        return [
+          for (var i = 0; i < layers.length; i++)
+            rust_bool.PathfinderPiece(
+              sourceIndex: i,
+              polygons: layers[i].polygons,
+            ),
+          if (layers.length >= 2)
+            rust_bool.PathfinderPiece(
+              sourceIndex: layers.length - 1,
+              polygons: layers.last.polygons,
+            ),
+        ];
+      case rust_bool.PathfinderOpKind.trim:
+        return [
+          for (var i = 0; i < layers.length; i++)
+            rust_bool.PathfinderPiece(
+              sourceIndex: i,
+              polygons: layers[i].polygons,
+            ),
+        ];
+      case rust_bool.PathfinderOpKind.merge:
+        final seen = <int, int>{};
+        final merged = <rust_bool.PathfinderPiece>[];
+        for (var i = 0; i < layers.length; i++) {
+          final ck = layers[i].colorKey;
+          final existingIdx = seen[ck];
+          if (existingIdx != null) {
+            final prev = merged[existingIdx];
+            merged[existingIdx] = rust_bool.PathfinderPiece(
+              sourceIndex: i,
+              polygons: [...prev.polygons, ...layers[i].polygons],
+            );
+          } else {
+            seen[ck] = merged.length;
+            merged.add(
+              rust_bool.PathfinderPiece(
+                sourceIndex: i,
+                polygons: layers[i].polygons,
+              ),
+            );
+          }
+        }
+        return merged;
     }
   }
 
@@ -544,6 +617,74 @@ class FakeStudioEngine implements StudioEngine {
           areaMm2: math.max(0.0, outerArea - holeArea),
         ),
       );
+    }
+    return out;
+  }
+
+  @override
+  Future<List<rust.Polygon2D>> expandStrokePolygons({
+    required List<rust.Polygon2D> polygons,
+    required double strokeWidthMm,
+  }) async {
+    expandStrokeCalls++;
+    final hw = strokeWidthMm * 0.5;
+    if (polygons.isEmpty || hw <= 1e-4) return const [];
+    final out = <rust.Polygon2D>[];
+    for (final poly in polygons) {
+      if (poly.outer.length < 2) continue;
+      final isOpen = poly.areaMm2 < 0 || poly.outer.length < 3;
+      if (isOpen) {
+        var minX = double.infinity;
+        var minY = double.infinity;
+        var maxX = double.negativeInfinity;
+        var maxY = double.negativeInfinity;
+        for (final p in poly.outer) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+        final outer = buildRectangleRing(minX - hw, minY - hw, maxX + hw, maxY + hw);
+        out.add(rust.Polygon2D(
+          outer: outer,
+          holes: const [],
+          areaMm2: computeRingAreaMm2(outer),
+        ));
+      } else {
+        var minX = double.infinity;
+        var minY = double.infinity;
+        var maxX = double.negativeInfinity;
+        var maxY = double.negativeInfinity;
+        for (final p in poly.outer) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+        final outer = buildRectangleRing(minX - hw, minY - hw, maxX + hw, maxY + hw);
+        final hasHole = (maxX - minX) > strokeWidthMm && (maxY - minY) > strokeWidthMm;
+        final holes = hasHole
+            ? [
+                rust.Ring2D(
+                  points: buildRectangleRing(
+                    minX + hw,
+                    minY + hw,
+                    maxX - hw,
+                    maxY - hw,
+                  ).reversed.toList(growable: false),
+                ),
+              ]
+            : const <rust.Ring2D>[];
+        final holeArea = holes.fold<double>(
+          0.0,
+          (sum, h) => sum + computeRingAreaMm2(h.points),
+        );
+        out.add(rust.Polygon2D(
+          outer: outer,
+          holes: holes,
+          areaMm2: math.max(0.0, computeRingAreaMm2(outer) - holeArea),
+        ));
+      }
     }
     return out;
   }

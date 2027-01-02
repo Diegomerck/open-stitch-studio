@@ -14,6 +14,30 @@ pub enum BooleanOpKind {
     Union,
     Difference,
     Intersect,
+    Exclude,
+}
+
+/// Multi-layer Pathfinder set operation preserving layer attribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PathfinderOpKind {
+    Divide,
+    Trim,
+    Merge,
+}
+
+/// Input layer for multi-layer Pathfinder operations ordered bottom-to-top.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathfinderLayerInput {
+    pub color_key: u32,
+    pub polygons: Vec<Polygon2D>,
+}
+
+/// Resulting piece from a multi-layer Pathfinder operation referencing the
+/// originating input layer (`source_index`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathfinderPiece {
+    pub source_index: u32,
+    pub polygons: Vec<Polygon2D>,
 }
 
 /// Internal normalized polygon: outer ring is CCW (`area > 0`) and each hole
@@ -558,12 +582,194 @@ pub fn boolean_polygon_sets(
                 union_norm_sets(out, Vec::new())
             }
         }
+        BooleanOpKind::Exclude => {
+            if a.is_empty() {
+                b
+            } else if b.is_empty() {
+                a
+            } else {
+                let mut a_minus_b = a.clone();
+                for cb in &b {
+                    let mut next = Vec::new();
+                    for ca in &a_minus_b {
+                        next.extend(subtract_norm(ca, cb));
+                    }
+                    a_minus_b = next;
+                    if a_minus_b.is_empty() {
+                        break;
+                    }
+                }
+                let mut b_minus_a = b;
+                for ca in &a {
+                    let mut next = Vec::new();
+                    for cb in &b_minus_a {
+                        next.extend(subtract_norm(cb, ca));
+                    }
+                    b_minus_a = next;
+                    if b_minus_a.is_empty() {
+                        break;
+                    }
+                }
+                let mut out = Vec::with_capacity(a_minus_b.len() + b_minus_a.len());
+                out.extend(a_minus_b);
+                out.extend(b_minus_a);
+                out
+            }
+        }
     };
 
     result_norm
         .iter()
         .filter_map(norm_to_polygon)
         .collect()
+}
+
+fn subtract_norm_list(subject: &[NormPoly], clip: &[NormPoly]) -> Vec<NormPoly> {
+    if subject.is_empty() || clip.is_empty() {
+        return subject.to_vec();
+    }
+    let mut current = subject.to_vec();
+    for cb in clip {
+        let mut next = Vec::new();
+        for ca in &current {
+            next.extend(subtract_norm(ca, cb));
+        }
+        current = next;
+        if current.is_empty() {
+            break;
+        }
+    }
+    current
+}
+
+fn intersect_norm_list(a: &[NormPoly], b: &[NormPoly]) -> Vec<NormPoly> {
+    if a.is_empty() || b.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for ca in a {
+        for cb in b {
+            out.extend(intersect_norm(ca, cb));
+        }
+    }
+    out
+}
+
+/// Applies a multi-layer Pathfinder operation (`Divide`, `Trim`, or `Merge`)
+/// across closed-polygon layers ordered bottom-to-top.
+pub fn pathfinder_polygon_layers(
+    layers: &[PathfinderLayerInput],
+    op: PathfinderOpKind,
+) -> Vec<PathfinderPiece> {
+    if layers.is_empty() {
+        return Vec::new();
+    }
+
+    match op {
+        PathfinderOpKind::Divide => {
+            // Partition accumulated regions bottom-to-top so every overlapping
+            // intersection is sliced out and tagged with the topmost owner.
+            let mut regions: Vec<(usize, NormPoly)> = Vec::new();
+            for (idx, layer) in layers.iter().enumerate() {
+                let incoming = normalize_polygons(&layer.polygons);
+                if incoming.is_empty() {
+                    continue;
+                }
+                let mut next_regions: Vec<(usize, NormPoly)> = Vec::new();
+                for (owner, existing) in regions {
+                    let rem = subtract_norm_list(std::slice::from_ref(&existing), &incoming);
+                    for r in rem {
+                        next_regions.push((owner, r));
+                    }
+                    let inter = intersect_norm_list(std::slice::from_ref(&existing), &incoming);
+                    for it in inter {
+                        next_regions.push((idx, it));
+                    }
+                }
+                let prev_all: Vec<NormPoly> = next_regions.iter().map(|(_, p)| p.clone()).collect();
+                let added_rem = subtract_norm_list(&incoming, &prev_all);
+                for a in added_rem {
+                    next_regions.push((idx, a));
+                }
+                regions = next_regions;
+            }
+            regions
+                .into_iter()
+                .filter_map(|(owner, np)| {
+                    norm_to_polygon(&np).map(|p| PathfinderPiece {
+                        source_index: owner as u32,
+                        polygons: vec![p],
+                    })
+                })
+                .collect()
+        }
+        PathfinderOpKind::Trim | PathfinderOpKind::Merge => {
+            // Walk top-to-bottom subtracting upper occluders from lower layers.
+            let mut occluders: Vec<NormPoly> = Vec::new();
+            let mut trimmed_by_idx: Vec<(usize, u32, Vec<NormPoly>)> = Vec::new();
+            for (idx, layer) in layers.iter().enumerate().rev() {
+                let norm = normalize_polygons(&layer.polygons);
+                if norm.is_empty() {
+                    continue;
+                }
+                let kept = if occluders.is_empty() {
+                    norm.clone()
+                } else {
+                    subtract_norm_list(&norm, &occluders)
+                };
+                if !kept.is_empty() {
+                    trimmed_by_idx.push((idx, layer.color_key, kept));
+                }
+                occluders.extend(norm);
+            }
+            trimmed_by_idx.reverse();
+
+            if op == PathfinderOpKind::Trim {
+                return trimmed_by_idx
+                    .into_iter()
+                    .filter_map(|(idx, _color, polys)| {
+                        let out: Vec<Polygon2D> =
+                            polys.iter().filter_map(norm_to_polygon).collect();
+                        if out.is_empty() {
+                            None
+                        } else {
+                            Some(PathfinderPiece {
+                                source_index: idx as u32,
+                                polygons: out,
+                            })
+                        }
+                    })
+                    .collect();
+            }
+
+            // Merge: union trimmed polygons that share the same color_key.
+            let mut grouped: Vec<(u32, usize, Vec<NormPoly>)> = Vec::new();
+            for (idx, color_key, polys) in trimmed_by_idx {
+                if let Some(slot) = grouped.iter_mut().find(|(ck, _, _)| *ck == color_key) {
+                    let prev = std::mem::take(&mut slot.2);
+                    slot.2 = union_norm_sets(prev, polys);
+                    slot.1 = idx;
+                } else {
+                    grouped.push((color_key, idx, union_norm_sets(polys, Vec::new())));
+                }
+            }
+            grouped
+                .into_iter()
+                .filter_map(|(_ck, idx, polys)| {
+                    let out: Vec<Polygon2D> =
+                        polys.iter().filter_map(norm_to_polygon).collect();
+                    if out.is_empty() {
+                        None
+                    } else {
+                        Some(PathfinderPiece {
+                            source_index: idx as u32,
+                            polygons: out,
+                        })
+                    }
+                })
+                .collect()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -667,5 +873,83 @@ mod tests {
         assert_eq!(res[0].holes.len(), 1);
         // 400 - 16 + 100 + 100 (overlap: 15..20 -> 50, 30..35 -> 50) = 584
         assert!((total_area(&res) - 584.0).abs() < 1e-1);
+    }
+
+    #[test]
+    fn exclude_overlapping_and_concentric_rects() {
+        let a = vec![rect(0.0, 0.0, 10.0, 10.0)];
+        let b = vec![rect(5.0, 0.0, 15.0, 10.0)];
+        let res = boolean_polygon_sets(&a, &b, BooleanOpKind::Exclude);
+        assert_eq!(res.len(), 2);
+        assert!((total_area(&res) - 100.0).abs() < 1e-1);
+
+        let outer = vec![rect(0.0, 0.0, 20.0, 20.0)];
+        let inner = vec![rect(5.0, 5.0, 15.0, 15.0)];
+        let donut = boolean_polygon_sets(&outer, &inner, BooleanOpKind::Exclude);
+        assert_eq!(donut.len(), 1);
+        assert_eq!(donut[0].holes.len(), 1);
+        assert!((total_area(&donut) - 300.0).abs() < 1e-1);
+    }
+
+    #[test]
+    fn pathfinder_divide_splits_overlapping_rects_preserving_area() {
+        let layers = vec![
+            PathfinderLayerInput {
+                color_key: 1,
+                polygons: vec![rect(0.0, 0.0, 10.0, 10.0)],
+            },
+            PathfinderLayerInput {
+                color_key: 2,
+                polygons: vec![rect(5.0, 0.0, 15.0, 10.0)],
+            },
+        ];
+        let pieces = pathfinder_polygon_layers(&layers, PathfinderOpKind::Divide);
+        assert_eq!(pieces.len(), 3);
+        let sum_area: f64 = pieces.iter().map(|p| total_area(&p.polygons)).sum();
+        assert!((sum_area - 150.0).abs() < 1e-1);
+    }
+
+    #[test]
+    fn pathfinder_trim_removes_hidden_overlap() {
+        let layers = vec![
+            PathfinderLayerInput {
+                color_key: 1,
+                polygons: vec![rect(0.0, 0.0, 10.0, 10.0)],
+            },
+            PathfinderLayerInput {
+                color_key: 2,
+                polygons: vec![rect(5.0, 0.0, 15.0, 10.0)],
+            },
+        ];
+        let pieces = pathfinder_polygon_layers(&layers, PathfinderOpKind::Trim);
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].source_index, 0);
+        assert!((total_area(&pieces[0].polygons) - 50.0).abs() < 1e-1);
+        assert_eq!(pieces[1].source_index, 1);
+        assert!((total_area(&pieces[1].polygons) - 100.0).abs() < 1e-1);
+    }
+
+    #[test]
+    fn pathfinder_merge_unions_same_color_and_trims_different() {
+        let layers = vec![
+            PathfinderLayerInput {
+                color_key: 10,
+                polygons: vec![rect(0.0, 0.0, 10.0, 10.0)],
+            },
+            PathfinderLayerInput {
+                color_key: 10,
+                polygons: vec![rect(5.0, 0.0, 15.0, 10.0)],
+            },
+            PathfinderLayerInput {
+                color_key: 20,
+                polygons: vec![rect(10.0, 0.0, 20.0, 10.0)],
+            },
+        ];
+        let pieces = pathfinder_polygon_layers(&layers, PathfinderOpKind::Merge);
+        assert_eq!(pieces.len(), 2);
+        let a_total: f64 = total_area(&pieces[0].polygons);
+        let b_total: f64 = total_area(&pieces[1].polygons);
+        assert!((a_total - 100.0).abs() < 1e-1);
+        assert!((b_total - 100.0).abs() < 1e-1);
     }
 }
