@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
@@ -13,6 +16,8 @@ import '../src/rust/trace/vtracer_engine.dart';
 import '../studio/fabric_presets.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
+import '../studio/swatch_library.dart';
+import '../studio/system_fonts.dart';
 import '../studio/text_lettering.dart';
 import 'app_settings.dart';
 import 'sequence_panel.dart';
@@ -655,6 +660,8 @@ class _InspectorPanelState extends State<InspectorPanel> {
             ),
           ],
         ),
+        const Divider(height: 16),
+        _ArtboardsSection(controller: c, strings: s),
       ],
     );
   }
@@ -765,7 +772,7 @@ class _InspectorPanelState extends State<InspectorPanel> {
         Text(
           item.threadBrand == ThreadBrand.brother
               ? '#${item.brotherIndex} ${item.brotherName}'
-              : '${item.threadBrand == ThreadBrand.madeiraPolyneon ? 'Madeira' : 'Isacord'} ${item.effectiveThreadCode} · ${item.effectiveThreadName}',
+              : '${item.threadBrand.shortLabel} ${item.effectiveThreadCode} · ${item.effectiveThreadName}',
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w700,
@@ -882,6 +889,37 @@ class _InspectorPanelState extends State<InspectorPanel> {
             strokeWidthMm: w,
             recordUndo: false,
           ),
+          strokeCap: item.strokeCap,
+          strokeJoin: item.strokeJoin,
+          strokeAlign: item.strokeAlign,
+          strokeDashPattern: item.strokeDashPattern,
+          opacity: item.opacity,
+          blendMode: item.blendMode,
+          onStrokeStyleChanged: ({cap, join, align, dashPattern}) =>
+              c.updateObjectStrokeStyle(
+            item.id,
+            strokeCap: cap,
+            strokeJoin: join,
+            strokeAlign: align,
+            strokeDashPattern: dashPattern,
+          ),
+          onOpacityChanged: (op) =>
+              c.updateObjectOpacity(item.id, op, recordUndo: false),
+          onBlendModeChanged: (bm) => c.updateObjectBlendMode(item.id, bm),
+        ),
+        const Divider(height: 16),
+        _GradientEditorCard(
+          controller: c,
+          item: item,
+          strings: s,
+          enabled: !item.locked && !c.isBusy,
+        ),
+        const Divider(height: 16),
+        _AppearanceStackCard(
+          controller: c,
+          item: item,
+          strings: s,
+          enabled: !item.locked && !c.isBusy,
         ),
         const Divider(height: 16),
         Text(
@@ -1007,6 +1045,20 @@ class _InspectorPanelState extends State<InspectorPanel> {
     required ValueChanged<bool> onToggleStroke,
     required ValueChanged<BrotherThreadColor> onPickStrokeColor,
     required ValueChanged<double> onStrokeWidthChanged,
+    VectorStrokeCap strokeCap = VectorStrokeCap.round,
+    VectorStrokeJoin strokeJoin = VectorStrokeJoin.round,
+    VectorStrokeAlign strokeAlign = VectorStrokeAlign.center,
+    List<double> strokeDashPattern = const <double>[],
+    double opacity = 1.0,
+    VectorBlendMode blendMode = VectorBlendMode.normal,
+    void Function({
+      VectorStrokeCap? cap,
+      VectorStrokeJoin? join,
+      VectorStrokeAlign? align,
+      List<double>? dashPattern,
+    })? onStrokeStyleChanged,
+    ValueChanged<double>? onOpacityChanged,
+    ValueChanged<VectorBlendMode>? onBlendModeChanged,
   }) {
     final cs = Theme.of(context).colorScheme;
     final hasStroke = strokeColorIndex != null && strokeWidthMm > 0;
@@ -1187,6 +1239,200 @@ class _InspectorPanelState extends State<InspectorPanel> {
             onChanged: enabled ? onStrokeWidthChanged : null,
             onChangeEnd: enabled ? (_) => c.endAppearanceEdit() : null,
           ),
+          if (onStrokeStyleChanged != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              s.strokeCapLabel,
+              style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 3),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final (cap, label) in [
+                  (VectorStrokeCap.butt, s.strokeCapButt),
+                  (VectorStrokeCap.round, s.strokeCapRound),
+                  (VectorStrokeCap.square, s.strokeCapSquare),
+                ])
+                  ChoiceChip(
+                    key: ValueKey('stroke_cap_${cap.name}'),
+                    showCheckmark: false,
+                    label: Text(label, style: const TextStyle(fontSize: 10)),
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    selected: strokeCap == cap,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: enabled
+                        ? (v) {
+                            if (v) onStrokeStyleChanged(cap: cap);
+                          }
+                        : null,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              s.strokeJoinLabel,
+              style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 3),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final (join, label) in [
+                  (VectorStrokeJoin.miter, s.strokeJoinMiter),
+                  (VectorStrokeJoin.round, s.strokeJoinRound),
+                  (VectorStrokeJoin.bevel, s.strokeJoinBevel),
+                ])
+                  ChoiceChip(
+                    key: ValueKey('stroke_join_${join.name}'),
+                    showCheckmark: false,
+                    label: Text(label, style: const TextStyle(fontSize: 10)),
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    selected: strokeJoin == join,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: enabled
+                        ? (v) {
+                            if (v) onStrokeStyleChanged(join: join);
+                          }
+                        : null,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              s.strokeAlignLabel,
+              style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 3),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final (align, label) in [
+                  (VectorStrokeAlign.center, s.strokeAlignCenter),
+                  (VectorStrokeAlign.inside, s.strokeAlignInside),
+                  (VectorStrokeAlign.outside, s.strokeAlignOutside),
+                ])
+                  ChoiceChip(
+                    key: ValueKey('stroke_align_${align.name}'),
+                    showCheckmark: false,
+                    label: Text(label, style: const TextStyle(fontSize: 10)),
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    selected: strokeAlign == align,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: enabled
+                        ? (v) {
+                            if (v) onStrokeStyleChanged(align: align);
+                          }
+                        : null,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              s.strokeDashLabel,
+              style: TextStyle(fontSize: 10.5, color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 3),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final (preset, label) in [
+                  (StrokeDashPreset.solid, s.strokeDashSolid),
+                  (StrokeDashPreset.dashed, s.strokeDashDashed),
+                  (StrokeDashPreset.dotted, s.strokeDashDotted),
+                  (StrokeDashPreset.dashDot, s.strokeDashDashDot),
+                ])
+                  ChoiceChip(
+                    key: ValueKey('stroke_dash_${preset.name}'),
+                    showCheckmark: false,
+                    label: Text(label, style: const TextStyle(fontSize: 10)),
+                    labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    selected:
+                        StrokeDashPreset.fromPattern(strokeDashPattern) ==
+                            preset,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: enabled
+                        ? (v) {
+                            if (v) {
+                              onStrokeStyleChanged(
+                                dashPattern: preset.patternMm,
+                              );
+                            }
+                          }
+                        : null,
+                  ),
+              ],
+            ),
+          ],
+        ],
+        if (onOpacityChanged != null || onBlendModeChanged != null) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  s.opacityLabel,
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                ),
+              ),
+              Text(
+                '${(opacity * 100).round()}%',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurface,
+                ),
+              ),
+            ],
+          ),
+          Slider(
+            key: const ValueKey('appearance_opacity_slider'),
+            value: opacity.clamp(0.0, 1.0),
+            min: 0.0,
+            max: 1.0,
+            divisions: 100,
+            onChangeStart: enabled ? (_) => c.beginAppearanceEdit() : null,
+            onChanged: enabled && onOpacityChanged != null
+                ? onOpacityChanged
+                : null,
+            onChangeEnd: enabled ? (_) => c.endAppearanceEdit() : null,
+          ),
+          if (onBlendModeChanged != null)
+            DropdownButtonFormField<VectorBlendMode>(
+              key: const ValueKey('appearance_blend_mode_dropdown'),
+              initialValue: blendMode,
+              isDense: true,
+              isExpanded: true,
+              decoration: InputDecoration(
+                labelText: s.blendModeLabel,
+                isDense: true,
+                border: const OutlineInputBorder(),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 6,
+                ),
+              ),
+              style: TextStyle(fontSize: 11.5, color: cs.onSurface),
+              items: [
+                for (final bm in VectorBlendMode.values)
+                  DropdownMenuItem(
+                    value: bm,
+                    child: Text(
+                      s.blendModeName(bm.name),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: enabled
+                  ? (v) {
+                      if (v != null) onBlendModeChanged(v);
+                    }
+                  : null,
+            ),
         ],
         const SizedBox(height: 2),
         Text(
@@ -1392,6 +1638,80 @@ class _InspectorPanelState extends State<InspectorPanel> {
                 ),
               ),
             ),
+            Tooltip(
+              message: s.pathfinderCropTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('pathfinder_crop_button'),
+                onPressed: canBool
+                    ? () =>
+                        _runPathfinder(context, c, PathfinderOpKind.crop, s)
+                    : null,
+                icon: const Icon(Icons.crop_rounded, size: 14),
+                label: Text(
+                  s.pathfinderCrop,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                ),
+              ),
+            ),
+            Tooltip(
+              message: s.pathfinderOutlineTooltip,
+              child: OutlinedButton.icon(
+                key: const ValueKey('pathfinder_outline_button'),
+                onPressed: hasUnlocked
+                    ? () =>
+                        _runPathfinder(context, c, PathfinderOpKind.outline, s)
+                    : null,
+                icon: const Icon(Icons.border_style_rounded, size: 14),
+                label: Text(
+                  s.pathfinderOutline,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                ),
+              ),
+            ),
+            if (c.canMakeCompoundPath)
+              OutlinedButton.icon(
+                key: const ValueKey('make_compound_path_button'),
+                onPressed: () => c.makeCompoundPath(),
+                icon: const Icon(Icons.layers_rounded, size: 14),
+                label: Text(
+                  s.makeCompoundPath,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                ),
+              ),
+            if (c.canReleaseCompoundPath)
+              OutlinedButton.icon(
+                key: const ValueKey('release_compound_path_button'),
+                onPressed: () => c.releaseCompoundPath(),
+                icon: const Icon(Icons.layers_clear_rounded, size: 14),
+                label: Text(
+                  s.releaseCompoundPath,
+                  style: const TextStyle(fontSize: 10.5),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 26),
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                ),
+              ),
           ],
         ),
         const Divider(height: 12),
@@ -1585,6 +1905,22 @@ class _InspectorPanelState extends State<InspectorPanel> {
             strokeWidthMm: w,
             recordUndo: false,
           ),
+          strokeCap: selected.first.strokeCap,
+          strokeJoin: selected.first.strokeJoin,
+          strokeAlign: selected.first.strokeAlign,
+          strokeDashPattern: selected.first.strokeDashPattern,
+          opacity: selected.first.opacity,
+          blendMode: selected.first.blendMode,
+          onStrokeStyleChanged: ({cap, join, align, dashPattern}) =>
+              c.batchUpdateSelectedStrokeStyle(
+            strokeCap: cap,
+            strokeJoin: join,
+            strokeAlign: align,
+            strokeDashPattern: dashPattern,
+          ),
+          onOpacityChanged: (op) =>
+              c.batchUpdateSelectedOpacity(op, recordUndo: false),
+          onBlendModeChanged: (bm) => c.batchUpdateSelectedBlendMode(bm),
         ),
       ],
     );
@@ -2746,12 +3082,50 @@ class _VectorTransformAlignBar extends StatefulWidget {
 class _VectorTransformAlignBarState extends State<_VectorTransformAlignBar> {
   double _shearXDeg = 0.0;
   double _shearYDeg = 0.0;
+  final TextEditingController _xCtrl = TextEditingController();
+  final TextEditingController _yCtrl = TextEditingController();
+  final TextEditingController _wCtrl = TextEditingController();
+  final TextEditingController _hCtrl = TextEditingController();
+  final FocusNode _xFocus = FocusNode();
+  final FocusNode _yFocus = FocusNode();
+  final FocusNode _wFocus = FocusNode();
+  final FocusNode _hFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _xCtrl.dispose();
+    _yCtrl.dispose();
+    _wCtrl.dispose();
+    _hCtrl.dispose();
+    _xFocus.dispose();
+    _yFocus.dispose();
+    _wFocus.dispose();
+    _hFocus.dispose();
+    super.dispose();
+  }
+
+  void _syncBoundsFields(StudioController controller) {
+    final sel = controller.selectedItems;
+    if (sel.isEmpty) return;
+    final b = computeObjectsBounds(
+      sel.map((i) => i.baseObject).toList(growable: false),
+    );
+    final cx = ((b.minX + b.maxX) * 0.5).toStringAsFixed(1);
+    final cy = ((b.minY + b.maxY) * 0.5).toStringAsFixed(1);
+    final w = math.max(0.0, b.maxX - b.minX).toStringAsFixed(1);
+    final h = math.max(0.0, b.maxY - b.minY).toStringAsFixed(1);
+    if (!_xFocus.hasFocus && _xCtrl.text != cx) _xCtrl.text = cx;
+    if (!_yFocus.hasFocus && _yCtrl.text != cy) _yCtrl.text = cy;
+    if (!_wFocus.hasFocus && _wCtrl.text != w) _wCtrl.text = w;
+    if (!_hFocus.hasFocus && _hCtrl.text != h) _hCtrl.text = h;
+  }
 
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final strings = widget.strings;
     final cs = Theme.of(context).colorScheme;
+    _syncBoundsFields(controller);
     final alignItems = <(VectorAlignment, IconData, String)>[
       (
         VectorAlignment.left,
@@ -2815,6 +3189,105 @@ class _VectorTransformAlignBarState extends State<_VectorTransformAlignBar> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        Text(
+          strings.numericBoundsHeader,
+          style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('obj_bounds_x_field'),
+                controller: _xCtrl,
+                focusNode: _xFocus,
+                keyboardType: const TextInputType.numberWithOptions(
+                  signed: true,
+                  decimal: true,
+                ),
+                style: const TextStyle(fontSize: 11),
+                decoration: const InputDecoration(
+                  labelText: 'X',
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  border: OutlineInputBorder(),
+                ),
+                onSubmitted: (t) {
+                  final v = double.tryParse(t.replaceAll(',', '.'));
+                  if (v != null) controller.setSelectedObjectBounds(xMm: v);
+                },
+              ),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: TextField(
+                key: const ValueKey('obj_bounds_y_field'),
+                controller: _yCtrl,
+                focusNode: _yFocus,
+                keyboardType: const TextInputType.numberWithOptions(
+                  signed: true,
+                  decimal: true,
+                ),
+                style: const TextStyle(fontSize: 11),
+                decoration: const InputDecoration(
+                  labelText: 'Y',
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  border: OutlineInputBorder(),
+                ),
+                onSubmitted: (t) {
+                  final v = double.tryParse(t.replaceAll(',', '.'));
+                  if (v != null) controller.setSelectedObjectBounds(yMm: v);
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('obj_bounds_w_field'),
+                controller: _wCtrl,
+                focusNode: _wFocus,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                style: const TextStyle(fontSize: 11),
+                decoration: const InputDecoration(
+                  labelText: 'W',
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  border: OutlineInputBorder(),
+                ),
+                onSubmitted: (t) {
+                  final v = double.tryParse(t.replaceAll(',', '.'));
+                  if (v != null) controller.setSelectedObjectBounds(widthMm: v);
+                },
+              ),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: TextField(
+                key: const ValueKey('obj_bounds_h_field'),
+                controller: _hCtrl,
+                focusNode: _hFocus,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                style: const TextStyle(fontSize: 11),
+                decoration: const InputDecoration(
+                  labelText: 'H',
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  border: OutlineInputBorder(),
+                ),
+                onSubmitted: (t) {
+                  final v = double.tryParse(t.replaceAll(',', '.'));
+                  if (v != null) controller.setSelectedObjectBounds(heightMm: v);
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         Wrap(
           spacing: 6,
           runSpacing: 6,
@@ -3446,7 +3919,7 @@ class _TextLetteringSectionState extends State<_TextLetteringSection> {
                 : null,
           ),
         ),
-        if (meta.arcAngleDeg.abs() >= 0.5)
+        if (meta.arcAngleDeg.abs() >= 0.5 && meta.pathObjectId == null)
           _LabeledSlider(
             label: s.textArcRadiusLabel,
             valueText: '${meta.arcRadiusMm.round()} mm',
@@ -3460,6 +3933,212 @@ class _TextLetteringSectionState extends State<_TextLetteringSection> {
               }
             },
           ),
+        const Divider(height: 14),
+        // Text on arbitrary path selector
+        DropdownButtonFormField<String?>(
+          key: const ValueKey('text_on_path_dropdown'),
+          initialValue: c.activeItems.any((i) => i.id == meta.pathObjectId)
+              ? meta.pathObjectId
+              : null,
+          isDense: true,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: s.textOnPathLabel,
+            isDense: true,
+            border: const OutlineInputBorder(),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          ),
+          style: TextStyle(fontSize: 11, color: cs.onSurface),
+          items: [
+            DropdownMenuItem<String?>(
+              value: null,
+              child: Text(s.textOnPathNone, overflow: TextOverflow.ellipsis),
+            ),
+            for (final candidate in c.activeItems)
+              if (candidate.id != widget.item.id &&
+                  candidate.baseObject.polygons.isNotEmpty)
+                DropdownMenuItem<String?>(
+                  value: candidate.id,
+                  child: Text(
+                    '${candidate.id} · ${candidate.effectiveThreadName}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+          ],
+          onChanged: enabled
+              ? (pid) {
+                  if (pid == null) {
+                    c.detachTextFromPath(widget.item.id);
+                  } else {
+                    c.attachTextToPath(widget.item.id, pid);
+                  }
+                }
+              : null,
+        ),
+        if (meta.pathObjectId != null) ...[
+          const SizedBox(height: 6),
+          _LabeledSlider(
+            label: s.textPathOffsetLabel,
+            valueText: '${meta.pathStartOffsetMm.toStringAsFixed(1)} mm',
+            value: meta.pathStartOffsetMm.clamp(0.0, 120.0),
+            min: 0.0,
+            max: 120.0,
+            divisions: 120,
+            onChanged: (v) {
+              if (enabled) {
+                apply(meta.copyWith(pathStartOffsetMm: v), immediate: false);
+              }
+            },
+          ),
+          _SafeSwitchTile(
+            title: s.textPathFlipLabel,
+            value: meta.flipPathSide,
+            onChanged: (v) {
+              if (enabled) apply(meta.copyWith(flipPathSide: v));
+            },
+          ),
+        ],
+        const SizedBox(height: 6),
+        // Custom .TTF / .OTF font picker
+        OutlinedButton.icon(
+          key: const ValueKey('load_custom_ttf_font_btn'),
+          onPressed: enabled
+              ? () async {
+                  final files = await FilePicker.pickFiles(
+                    type: FileType.custom,
+                    allowedExtensions: const ['ttf', 'otf'],
+                    dialogTitle: s.textCustomFontLabel,
+                  );
+                  if (files.isEmpty) {
+                    // Also allow quick check of discovered system fonts if user cancelled? No.
+                    return;
+                  }
+                  final f = files.first;
+                  final bytes = await f.readAsBytes();
+                  final baseName =
+                      f.name.replaceAll(RegExp(r'\.(ttf|otf)$', caseSensitive: false), '');
+                  final ok = c.loadCustomFontBytes(bytes, baseName, path: f.path);
+                  if (!context.mounted) return;
+                  if (ok) {
+                    apply(
+                      meta.copyWith(
+                        customFontName: baseName,
+                        customFontPath: f.path,
+                      ),
+                    );
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(s.textFontLoadedMessage(baseName)),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    }
+                  } else {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(s.textFontUnsupportedMessage),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  }
+                }
+              : null,
+          icon: const Icon(Icons.font_download_outlined, size: 14),
+          label: Text(
+            meta.customFontName != null
+                ? '${s.textCustomFontLabel}: ${meta.customFontName}'
+                : s.textLoadFontButton,
+            style: const TextStyle(fontSize: 10.5),
+            overflow: TextOverflow.ellipsis,
+          ),
+          style: OutlinedButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+        if (meta.customFontName != null)
+          TextButton(
+            onPressed: enabled
+                ? () => apply(
+                      meta.copyWith(
+                        customFontName: null,
+                        customFontPath: null,
+                      ),
+                    )
+                : null,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(
+              s.textBuiltInFontOption,
+              style: const TextStyle(fontSize: 10),
+            ),
+          ),
+        FutureBuilder<List<SystemFontEntry>>(
+          future: discoverSystemFonts(),
+          builder: (context, snap) {
+            final fonts = snap.data ?? const <SystemFontEntry>[];
+            if (fonts.isEmpty) return const SizedBox.shrink();
+            return Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: DropdownButtonFormField<String?>(
+                initialValue: fonts.any((f) => f.name == meta.customFontName)
+                    ? meta.customFontName
+                    : null,
+                isDense: true,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: s.textCustomFontLabel,
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                ),
+                style: TextStyle(fontSize: 11, color: cs.onSurface),
+                items: [
+                  DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text(s.textBuiltInFontOption,
+                        overflow: TextOverflow.ellipsis),
+                  ),
+                  for (final sf in fonts.take(40))
+                    DropdownMenuItem<String?>(
+                      value: sf.name,
+                      child: Text(sf.name, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: enabled
+                    ? (name) async {
+                        if (name == null) {
+                          apply(
+                            meta.copyWith(
+                              customFontName: null,
+                              customFontPath: null,
+                            ),
+                          );
+                          return;
+                        }
+                        final sf = fonts.firstWhere((f) => f.name == name);
+                        final bytes = await readSystemFontBytes(sf.path);
+                        if (bytes != null &&
+                            c.loadCustomFontBytes(bytes, sf.name,
+                                path: sf.path)) {
+                          apply(
+                            meta.copyWith(
+                              customFontName: sf.name,
+                              customFontPath: sf.path,
+                            ),
+                          );
+                        }
+                      }
+                    : null,
+              ),
+            );
+          },
+        ),
       ],
     );
   }
@@ -3617,45 +4296,32 @@ class _ThreadChartColorwaysCard extends StatelessWidget {
           style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
         ),
         const SizedBox(height: 4),
-        SegmentedButton<ThreadBrand>(
-          showSelectedIcon: false,
-          style: SegmentedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            visualDensity: VisualDensity.compact,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-          segments: [
-            ButtonSegment(
-              value: ThreadBrand.brother,
-              label: Text(
-                'Brother',
-                style: const TextStyle(fontSize: 10),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+        Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            for (final brand in ThreadBrand.values)
+              ChoiceChip(
+                key: ValueKey('chart_brand_${brand.name}'),
+                showCheckmark: false,
+                label: Text(
+                  brand.shortLabel,
+                  style: const TextStyle(fontSize: 10),
+                ),
+                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                selected: c.activeThreadBrand == brand,
+                visualDensity: VisualDensity.compact,
+                selectedColor: cs.primaryContainer,
+                onSelected: (v) {
+                  if (v) c.setActiveThreadBrand(brand, convertExisting: false);
+                },
               ),
-            ),
-            ButtonSegment(
-              value: ThreadBrand.madeiraPolyneon,
-              label: Text(
-                'Madeira',
-                style: const TextStyle(fontSize: 10),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            ButtonSegment(
-              value: ThreadBrand.isacord40,
-              label: Text(
-                'Isacord',
-                style: const TextStyle(fontSize: 10),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
           ],
-          selected: {c.activeThreadBrand},
-          onSelectionChanged: (set) =>
-              c.setActiveThreadBrand(set.first, convertExisting: false),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          s.threadDeltaENote,
+          style: TextStyle(fontSize: 9.5, color: cs.onSurfaceVariant),
         ),
         const SizedBox(height: 6),
         Tooltip(
@@ -3783,6 +4449,876 @@ class _ThreadChartColorwaysCard extends StatelessWidget {
                   s.colorwayDarkGarment,
                   style: const TextStyle(fontSize: 10),
                 ),
+              ),
+            ),
+          ],
+        ),
+        const Divider(height: 16),
+        _DocumentSwatchesSection(controller: c, strings: s),
+      ],
+    );
+  }
+}
+
+class _ArtboardsSection extends StatelessWidget {
+  const _ArtboardsSection({
+    required this.controller,
+    required this.strings,
+  });
+
+  final StudioController controller;
+  final AppStrings strings;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final artboards = controller.artboards;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 2,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              strings.artboardsHeader,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: cs.onSurface,
+              ),
+            ),
+            TextButton(
+              key: const ValueKey('add_artboard_btn'),
+              onPressed: () => controller.addArtboard(),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: Size.zero,
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+              ),
+              child: Text(
+                strings.addArtboardButton,
+                style: const TextStyle(fontSize: 10),
+              ),
+            ),
+          ],
+        ),
+        if (artboards.isEmpty)
+          Text(
+            strings.artboardEmptyHint,
+            style: TextStyle(fontSize: 9.5, color: cs.onSurfaceVariant),
+          )
+        else
+          for (final ab in artboards)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: InkWell(
+                key: ValueKey('artboard_row_${ab.id}'),
+                onTap: () => controller.selectArtboard(ab.id),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: controller.activeArtboardId == ab.id
+                        ? cs.primaryContainer.withValues(alpha: 0.65)
+                        : cs.surface,
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(
+                      color: controller.activeArtboardId == ab.id
+                          ? cs.primary
+                          : cs.outlineVariant,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${ab.name} (${ab.widthMm.round()}×${ab.heightMm.round()})',
+                          style: const TextStyle(fontSize: 10.5),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (artboards.length > 1)
+                        IconButton(
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            size: 13,
+                            color: cs.error,
+                          ),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 20,
+                            minHeight: 20,
+                          ),
+                          onPressed: () => controller.deleteArtboard(ab.id),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+}
+
+class _GradientEditorCard extends StatelessWidget {
+  const _GradientEditorCard({
+    required this.controller,
+    required this.item,
+    required this.strings,
+    required this.enabled,
+  });
+
+  final StudioController controller;
+  final StudioItem item;
+  final AppStrings strings;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final grad = item.fillGradient;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                strings.gradientHeader,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: cs.onSurface,
+                ),
+              ),
+            ),
+            Switch(
+              key: const ValueKey('gradient_enable_toggle'),
+              value: grad != null,
+              onChanged: enabled
+                  ? (on) {
+                      if (on) {
+                        final c1 = item.argb;
+                        final c2 = BrotherPalette.byIndex(29).argb;
+                        controller.setObjectGradient(
+                          item.id,
+                          VectorGradient(
+                            type: VectorGradientType.linear,
+                            angleDeg: 0.0,
+                            stops: [
+                              GradientStop(
+                                offset: 0.0,
+                                argb: c1,
+                                brotherIndex: item.brotherIndex,
+                              ),
+                              GradientStop(
+                                offset: 1.0,
+                                argb: c2,
+                                brotherIndex: 29,
+                              ),
+                            ],
+                          ),
+                        );
+                      } else {
+                        controller.setObjectGradient(item.id, null);
+                      }
+                    }
+                  : null,
+            ),
+          ],
+        ),
+        if (grad != null) ...[
+          const SizedBox(height: 4),
+          SegmentedButton<VectorGradientType>(
+            showSelectedIcon: false,
+            style: SegmentedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            segments: [
+              ButtonSegment(
+                value: VectorGradientType.linear,
+                label: Text(
+                  strings.gradientLinear,
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+              ButtonSegment(
+                value: VectorGradientType.radial,
+                label: Text(
+                  strings.gradientRadial,
+                  style: const TextStyle(fontSize: 10),
+                ),
+              ),
+            ],
+            selected: {grad.type},
+            onSelectionChanged: enabled
+                ? (set) => controller.setObjectGradient(
+                      item.id,
+                      grad.copyWith(type: set.first),
+                    )
+                : null,
+          ),
+          const SizedBox(height: 4),
+          if (grad.type == VectorGradientType.linear)
+            _LabeledSlider(
+              label: strings.gradientAngleLabel,
+              valueText: '${grad.angleDeg.round()}°',
+              value: grad.angleDeg.clamp(0.0, 360.0),
+              min: 0.0,
+              max: 360.0,
+              divisions: 72,
+              onChanged: (v) {
+                if (enabled) {
+                  controller.setObjectGradient(
+                    item.id,
+                    grad.copyWith(angleDeg: v),
+                    recordUndo: false,
+                  );
+                }
+              },
+            )
+          else
+            _LabeledSlider(
+              label: strings.gradientRadiusLabel,
+              valueText: '${(grad.radius * 100).round()}%',
+              value: grad.radius.clamp(0.1, 1.5),
+              min: 0.1,
+              max: 1.5,
+              divisions: 28,
+              onChanged: (v) {
+                if (enabled) {
+                  controller.setObjectGradient(
+                    item.id,
+                    grad.copyWith(radius: v),
+                    recordUndo: false,
+                  );
+                }
+              },
+            ),
+          const SizedBox(height: 4),
+          for (var i = 0; i < grad.stops.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                children: [
+                  Material(
+                    color: Color(grad.stops[i].argb),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(4),
+                      side: BorderSide(color: cs.outline),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: !enabled
+                          ? null
+                          : () async {
+                              final chosen = await showBrotherColorPickerDialog(
+                                context,
+                                currentIndex: grad.stops[i].brotherIndex,
+                              );
+                              if (chosen != null) {
+                                controller.updateGradientStop(
+                                  item.id,
+                                  i,
+                                  grad.stops[i].copyWith(
+                                    argb: chosen.argb,
+                                    brotherIndex: chosen.index,
+                                  ),
+                                );
+                              }
+                            },
+                      child: const SizedBox(width: 22, height: 18),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Slider(
+                      value: grad.stops[i].offset.clamp(0.0, 1.0),
+                      min: 0.0,
+                      max: 1.0,
+                      divisions: 20,
+                      onChanged: enabled
+                          ? (v) => controller.updateGradientStop(
+                                item.id,
+                                i,
+                                grad.stops[i].copyWith(offset: v),
+                                recordUndo: false,
+                              )
+                          : null,
+                    ),
+                  ),
+                  Text(
+                    '${(grad.stops[i].offset * 100).round()}%',
+                    style: const TextStyle(fontSize: 10),
+                  ),
+                  if (grad.stops.length > 2)
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 14),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 22,
+                        minHeight: 22,
+                      ),
+                      onPressed: enabled
+                          ? () => controller.removeGradientStop(item.id, i)
+                          : null,
+                    ),
+                ],
+              ),
+            ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              OutlinedButton.icon(
+                key: const ValueKey('gradient_add_stop_btn'),
+                onPressed: enabled
+                    ? () => controller.addGradientStop(item.id, offset: 0.5)
+                    : null,
+                icon: const Icon(Icons.add_rounded, size: 13),
+                label: Text(
+                  strings.gradientAddStop,
+                  style: const TextStyle(fontSize: 10),
+                ),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+              ),
+              FilledButton.tonalIcon(
+                key: const ValueKey('gradient_quantize_btn'),
+                onPressed: enabled
+                    ? () => controller.quantizeGradientToStitchBands(
+                          item.id,
+                          bands: 3,
+                        )
+                    : null,
+                icon: const Icon(Icons.gradient_rounded, size: 13),
+                label: Text(
+                  strings.gradientQuantizeButton,
+                  style: const TextStyle(fontSize: 10),
+                ),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _AppearanceStackCard extends StatelessWidget {
+  const _AppearanceStackCard({
+    required this.controller,
+    required this.item,
+    required this.strings,
+    required this.enabled,
+  });
+
+  final StudioController controller;
+  final StudioItem item;
+  final AppStrings strings;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final stack = item.appearanceStack;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 2,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
+          children: [
+            Text(
+              strings.appearanceStackHeader,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: cs.onSurface,
+              ),
+            ),
+            Wrap(
+              spacing: 4,
+              runSpacing: 2,
+              children: [
+                TextButton(
+                  key: const ValueKey('appearance_add_fill_btn'),
+                  onPressed: enabled
+                      ? () => controller.addAppearanceEntry(
+                            item.id,
+                            AppearanceEntryKind.fill,
+                          )
+                      : null,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: Size.zero,
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  ),
+                  child: Text(
+                    strings.appearanceAddFill,
+                    style: const TextStyle(fontSize: 10),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('appearance_add_stroke_btn'),
+                  onPressed: enabled
+                      ? () => controller.addAppearanceEntry(
+                            item.id,
+                            AppearanceEntryKind.stroke,
+                          )
+                      : null,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: Size.zero,
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  ),
+                  child: Text(
+                    strings.appearanceAddStroke,
+                    style: const TextStyle(fontSize: 10),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (stack.isEmpty)
+          Text(
+            strings.appearanceStackEmptyHint,
+            style: TextStyle(fontSize: 9.5, color: cs.onSurfaceVariant),
+          )
+        else
+          for (var i = 0; i < stack.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  color: cs.surface,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: cs.outlineVariant),
+                ),
+                child: Row(
+                  children: [
+                    Material(
+                      color: Color(stack[i].colorArgb),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(3),
+                        side: BorderSide(color: cs.outline),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: !enabled
+                            ? null
+                            : () async {
+                                final chosen =
+                                    await showBrotherColorPickerDialog(
+                                  context,
+                                  currentIndex: stack[i].brotherIndex,
+                                );
+                                if (chosen != null) {
+                                  controller.updateAppearanceEntry(
+                                    item.id,
+                                    stack[i].copyWith(
+                                      colorArgb: chosen.argb,
+                                      brotherIndex: chosen.index,
+                                    ),
+                                  );
+                                }
+                              },
+                        child: const SizedBox(width: 16, height: 16),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        stack[i].kind == AppearanceEntryKind.fill
+                            ? '${strings.appearanceFillLabel} #${stack[i].brotherIndex}'
+                            : '${strings.appearanceStrokeLabel} ${stack[i].strokeWidthMm.toStringAsFixed(1)}mm',
+                        style: const TextStyle(fontSize: 10.5),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.arrow_upward_rounded, size: 13),
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 20, minHeight: 20),
+                      onPressed: enabled && i > 0
+                          ? () => controller.reorderAppearanceEntry(
+                                item.id,
+                                i,
+                                i - 1,
+                              )
+                          : null,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.arrow_downward_rounded, size: 13),
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 20, minHeight: 20),
+                      onPressed: enabled && i < stack.length - 1
+                          ? () => controller.reorderAppearanceEntry(
+                                item.id,
+                                i,
+                                i + 1,
+                              )
+                          : null,
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        stack[i].visible
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                        size: 13,
+                      ),
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 20, minHeight: 20),
+                      onPressed: enabled
+                          ? () => controller.toggleAppearanceEntryVisibility(
+                                item.id,
+                                stack[i].id,
+                              )
+                          : null,
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 13,
+                        color: cs.error,
+                      ),
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 20, minHeight: 20),
+                      onPressed: enabled
+                          ? () => controller.removeAppearanceEntry(
+                                item.id,
+                                stack[i].id,
+                              )
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+}
+
+class _DocumentSwatchesSection extends StatelessWidget {
+  const _DocumentSwatchesSection({
+    required this.controller,
+    required this.strings,
+  });
+
+  final StudioController controller;
+  final AppStrings strings;
+
+  Future<void> _addOrEditSwatch(
+    BuildContext context, {
+    DocumentSwatch? existing,
+  }) async {
+    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    var isGlobal = existing?.isGlobal ?? true;
+    var brotherIdx = existing?.resolvedBrotherIndex ??
+        (controller.singleSelectedItem?.brotherIndex ?? 5);
+    var r = existing?.r ?? BrotherPalette.byIndex(brotherIdx).r;
+    var g = existing?.g ?? BrotherPalette.byIndex(brotherIdx).g;
+    var b = existing?.b ?? BrotherPalette.byIndex(brotherIdx).b;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(strings.documentSwatchesHeader),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: strings.swatchNameLabel,
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Material(
+                      color: Color.fromARGB(255, r, g, b),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6),
+                        side: BorderSide(
+                          color: Theme.of(ctx).colorScheme.outline,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () async {
+                          final picked = await showBrotherColorPickerDialog(
+                            ctx,
+                            currentIndex: brotherIdx,
+                          );
+                          if (picked != null) {
+                            setDialogState(() {
+                              brotherIdx = picked.index;
+                              r = picked.r;
+                              g = picked.g;
+                              b = picked.b;
+                            });
+                          }
+                        },
+                        child: const SizedBox(width: 44, height: 28),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '#$brotherIdx · RGB($r, $g, $b)',
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(
+                    strings.swatchGlobalToggle,
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  value: isGlobal,
+                  onChanged: (v) => setDialogState(() => isGlobal = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(strings.actionCancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(strings.actionSave),
+            ),
+          ],
+        ),
+      ),
+    );
+    final name = nameCtrl.text;
+    nameCtrl.dispose();
+    if (confirmed != true) return;
+    if (existing == null) {
+      controller.addDocumentSwatch(
+        name: name,
+        r: r,
+        g: g,
+        b: b,
+        isGlobal: isGlobal,
+      );
+    } else {
+      await controller.updateDocumentSwatch(
+        existing.id,
+        name: name,
+        r: r,
+        g: g,
+        b: b,
+        isGlobal: isGlobal,
+      );
+    }
+  }
+
+  Future<void> _importPalette(BuildContext context) async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['gpl', 'ase'],
+      dialogTitle: strings.importPaletteButton,
+    );
+    if (files.isEmpty) return;
+    final f = files.first;
+    final bytes = await f.readAsBytes();
+    final count = controller.importPaletteBytes(bytes, fileName: f.name);
+    if (context.mounted && count > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(strings.paletteImportedMessage(count)),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _exportGpl(BuildContext context) async {
+    final text = controller.exportPaletteGpl();
+    final saved = await FilePicker.saveFile(
+      dialogTitle: 'Export .GPL Palette',
+      fileName: '${controller.designLabel.toLowerCase()}.gpl',
+      bytes: Uint8List.fromList(utf8.encode(text)),
+    );
+    if (saved != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(strings.paletteExportedMessage),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _exportAse(BuildContext context) async {
+    final bytes = controller.exportPaletteAse();
+    final saved = await FilePicker.saveFile(
+      dialogTitle: 'Export .ASE Palette',
+      fileName: '${controller.designLabel.toLowerCase()}.ase',
+      bytes: bytes,
+    );
+    if (saved != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(strings.paletteExportedMessage),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final swatches = controller.documentSwatches;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          strings.documentSwatchesHeader,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: cs.onSurface,
+          ),
+        ),
+        const SizedBox(height: 4),
+        if (swatches.isEmpty)
+          Text(
+            strings.swatchesEmptyHint,
+            style: TextStyle(fontSize: 10, color: cs.onSurfaceVariant),
+          )
+        else
+          Wrap(
+            spacing: 5,
+            runSpacing: 5,
+            children: [
+              for (final sw in swatches)
+                InputChip(
+                  key: ValueKey('doc_swatch_${sw.id}'),
+                  avatar: Container(
+                    width: 14,
+                    height: 14,
+                    decoration: BoxDecoration(
+                      color: Color(sw.argb),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: cs.outline, width: 0.8),
+                    ),
+                  ),
+                  label: Text(
+                    sw.isGlobal ? '${sw.name} ★' : sw.name,
+                    style: const TextStyle(fontSize: 10),
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    if (controller.selectedObjectIds.isNotEmpty) {
+                      controller.applyDocumentSwatchToSelection(sw.id);
+                    } else {
+                      _addOrEditSwatch(context, existing: sw);
+                    }
+                  },
+                  onDeleted: () => controller.deleteDocumentSwatch(sw.id),
+                ),
+            ],
+          ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 5,
+          runSpacing: 4,
+          children: [
+            FilledButton.tonalIcon(
+              key: const ValueKey('add_doc_swatch_btn'),
+              onPressed: () => _addOrEditSwatch(context),
+              icon: const Icon(Icons.add_rounded, size: 13),
+              label: Text(
+                strings.addSwatchButton,
+                style: const TextStyle(fontSize: 10),
+              ),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+            ),
+            OutlinedButton(
+              key: const ValueKey('import_palette_btn'),
+              onPressed: () => _importPalette(context),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: Text(
+                strings.importPaletteButton,
+                style: const TextStyle(fontSize: 10),
+              ),
+            ),
+            OutlinedButton(
+              onPressed: swatches.isEmpty ? null : () => _exportGpl(context),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: Text(
+                strings.exportGplButton,
+                style: const TextStyle(fontSize: 10),
+              ),
+            ),
+            OutlinedButton(
+              onPressed: swatches.isEmpty ? null : () => _exportAse(context),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: Text(
+                strings.exportAseButton,
+                style: const TextStyle(fontSize: 10),
               ),
             ),
           ],

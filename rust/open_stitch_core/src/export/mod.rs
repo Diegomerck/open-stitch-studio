@@ -1,6 +1,9 @@
 pub mod dst;
 pub mod exp;
+pub mod hus;
 pub mod jef;
 pub mod pes;
 pub mod pes_validator;
 pub mod svg;
+pub mod vp3;
+pub mod xxx;

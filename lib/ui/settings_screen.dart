@@ -1,10 +1,14 @@
+import 'dart:convert';
+
 import 'package:file_picker/file_picker.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../l10n/app_strings.dart';
 import '../studio/autosave_recovery.dart';
 import '../studio/recent_projects.dart';
+import '../studio/shortcut_registry.dart';
 import 'app_settings.dart';
 import 'machine_preset_selector.dart';
 
@@ -524,6 +528,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                 ),
               ),
+              const SizedBox(height: 16),
+
+              // Keyboard Shortcuts Editor card
+              _SettingsCard(
+                icon: Icons.keyboard_outlined,
+                title: s.shortcutsEditorTitle,
+                subtitle: s.shortcutsEditorSubtitle,
+                child: _ShortcutsEditorCardBody(
+                  controller: controller,
+                  strings: s,
+                ),
+              ),
               const SizedBox(height: 20),
 
               // Persistence footer note
@@ -652,6 +668,206 @@ class _AutoSaveHistoryRow extends StatelessWidget {
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ShortcutsEditorCardBody extends StatefulWidget {
+  const _ShortcutsEditorCardBody({
+    required this.controller,
+    required this.strings,
+  });
+
+  final AppSettingsController controller;
+  final AppStrings strings;
+
+  @override
+  State<_ShortcutsEditorCardBody> createState() =>
+      _ShortcutsEditorCardBodyState();
+}
+
+class _ShortcutsEditorCardBodyState extends State<_ShortcutsEditorCardBody> {
+  StudioShortcutAction? _capturingAction;
+  final FocusNode _captureFocus = FocusNode();
+
+  @override
+  void dispose() {
+    _captureFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _exportProfile() async {
+    final json = widget.controller.exportShortcutsProfileJson();
+    await FilePicker.saveFile(
+      dialogTitle: widget.strings.shortcutsExportProfile,
+      fileName: 'open_stitch_shortcuts.json',
+      bytes: Uint8List.fromList(utf8.encode(json)),
+    );
+  }
+
+  Future<void> _importProfile() async {
+    final files = await FilePicker.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['json'],
+      dialogTitle: widget.strings.shortcutsImportProfile,
+    );
+    if (files.isEmpty) return;
+    final bytes = await files.first.readAsBytes();
+    await widget.controller.importShortcutsProfileJson(
+      utf8.decode(bytes, allowMalformed: true),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final s = widget.strings;
+    final map = widget.controller.shortcuts;
+
+    return Focus(
+      focusNode: _captureFocus,
+      onKeyEvent: (_, event) {
+        if (_capturingAction == null || event is! KeyDownEvent) {
+          return KeyEventResult.ignored;
+        }
+        final key = event.logicalKey;
+        if (key == LogicalKeyboardKey.controlLeft ||
+            key == LogicalKeyboardKey.controlRight ||
+            key == LogicalKeyboardKey.shiftLeft ||
+            key == LogicalKeyboardKey.shiftRight ||
+            key == LogicalKeyboardKey.altLeft ||
+            key == LogicalKeyboardKey.altRight ||
+            key == LogicalKeyboardKey.metaLeft ||
+            key == LogicalKeyboardKey.metaRight) {
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.escape) {
+          setState(() => _capturingAction = null);
+          return KeyEventResult.handled;
+        }
+        final hw = HardwareKeyboard.instance;
+        final binding = ShortcutBinding(
+          keyId: key.keyId,
+          ctrl: hw.isControlPressed || hw.isMetaPressed,
+          shift: hw.isShiftPressed,
+          alt: hw.isAltPressed,
+        );
+        final action = _capturingAction!;
+        setState(() => _capturingAction = null);
+        widget.controller.setShortcutBinding(action, binding);
+        return KeyEventResult.handled;
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                key: const ValueKey('shortcuts_reset_btn'),
+                onPressed: widget.controller.resetShortcuts,
+                icon: const Icon(Icons.restart_alt_rounded, size: 15),
+                label: Text(
+                  s.shortcutsResetDefaults,
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _exportProfile,
+                icon: const Icon(Icons.upload_file_outlined, size: 15),
+                label: Text(
+                  s.shortcutsExportProfile,
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _importProfile,
+                icon: const Icon(Icons.download_outlined, size: 15),
+                label: Text(
+                  s.shortcutsImportProfile,
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 260),
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: StudioShortcutAction.values.length,
+              separatorBuilder: (_, _) => Divider(height: 1, color: cs.outlineVariant),
+              itemBuilder: (context, idx) {
+                final action = StudioShortcutAction.values[idx];
+                final binding = map.bindingFor(action);
+                final conflicts = map.findConflicts(
+                  binding,
+                  excludeAction: action,
+                );
+                final isCapturing = _capturingAction == action;
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          ShortcutMap.actionTitle(action, isEs: s.isEs),
+                          style: const TextStyle(fontSize: 12),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (conflicts.isNotEmpty)
+                        Tooltip(
+                          message: s.shortcutsConflictWarning,
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: Icon(
+                              Icons.warning_amber_rounded,
+                              size: 16,
+                              color: cs.error,
+                            ),
+                          ),
+                        ),
+                      OutlinedButton(
+                        key: ValueKey('shortcut_btn_${action.name}'),
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          side: BorderSide(
+                            color: isCapturing
+                                ? cs.primary
+                                : (conflicts.isNotEmpty
+                                    ? cs.error
+                                    : cs.outlineVariant),
+                          ),
+                        ),
+                        onPressed: () {
+                          setState(() => _capturingAction = action);
+                          _captureFocus.requestFocus();
+                        },
+                        child: Text(
+                          isCapturing
+                              ? s.shortcutsPressKeysHint
+                              : binding.displayLabel,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: isCapturing ? cs.primary : cs.onSurface,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ],
       ),

@@ -75,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 106247735;
+  int get rustContentHash => 562181794;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -121,6 +121,13 @@ abstract class RustLibApi extends BaseApi {
     required double offsetYMm,
   });
 
+  Future<Uint8List> crateApiBridgeApiExportHus({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
   Future<Uint8List> crateApiBridgeApiExportJef({
     required StitchPlan plan,
     required String label,
@@ -138,6 +145,20 @@ abstract class RustLibApi extends BaseApi {
   Future<String> crateApiBridgeApiExportSvg({
     required List<StudioObject> objects,
     required String label,
+  });
+
+  Future<Uint8List> crateApiBridgeApiExportVp3({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
+  Future<Uint8List> crateApiBridgeApiExportXxx({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
   });
 
   Future<StitchPlan> crateApiBridgeApiGenerateStitches({
@@ -418,7 +439,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<Uint8List> crateApiBridgeApiExportJef({
+  Future<Uint8List> crateApiBridgeApiExportHus({
     required StitchPlan plan,
     required String label,
     required double offsetXMm,
@@ -436,6 +457,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             generalizedFrbRustBinding,
             serializer,
             funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiBridgeApiExportHusConstMeta,
+        argValues: [plan, label, offsetXMm, offsetYMm],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBridgeApiExportHusConstMeta => const TaskConstMeta(
+    debugName: "export_hus",
+    argNames: ["plan", "label", "offsetXMm", "offsetYMm"],
+  );
+
+  @override
+  Future<Uint8List> crateApiBridgeApiExportJef({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_stitch_plan(plan, serializer);
+          sse_encode_String(label, serializer);
+          sse_encode_f_64(offsetXMm, serializer);
+          sse_encode_f_64(offsetYMm, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 8,
             port: port_,
           );
         },
@@ -473,7 +532,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 9,
             port: port_,
           );
         },
@@ -507,7 +566,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 10,
             port: port_,
           );
         },
@@ -528,6 +587,82 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<Uint8List> crateApiBridgeApiExportVp3({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_stitch_plan(plan, serializer);
+          sse_encode_String(label, serializer);
+          sse_encode_f_64(offsetXMm, serializer);
+          sse_encode_f_64(offsetYMm, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiBridgeApiExportVp3ConstMeta,
+        argValues: [plan, label, offsetXMm, offsetYMm],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBridgeApiExportVp3ConstMeta => const TaskConstMeta(
+    debugName: "export_vp3",
+    argNames: ["plan", "label", "offsetXMm", "offsetYMm"],
+  );
+
+  @override
+  Future<Uint8List> crateApiBridgeApiExportXxx({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_stitch_plan(plan, serializer);
+          sse_encode_String(label, serializer);
+          sse_encode_f_64(offsetXMm, serializer);
+          sse_encode_f_64(offsetYMm, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 12,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiBridgeApiExportXxxConstMeta,
+        argValues: [plan, label, offsetXMm, offsetYMm],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBridgeApiExportXxxConstMeta => const TaskConstMeta(
+    debugName: "export_xxx",
+    argNames: ["plan", "label", "offsetXMm", "offsetYMm"],
+  );
+
+  @override
   Future<StitchPlan> crateApiBridgeApiGenerateStitches({
     required List<StudioObject> objects,
     required MachineConfig machine,
@@ -541,7 +676,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 13,
             port: port_,
           );
         },
@@ -578,7 +713,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 14,
             port: port_,
           );
         },
@@ -627,7 +762,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 15,
             port: port_,
           );
         },
@@ -682,7 +817,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 16,
             port: port_,
           );
         },
@@ -718,7 +853,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 17,
             port: port_,
           );
         },
@@ -752,7 +887,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_8(r, serializer);
           sse_encode_u_8(g, serializer);
           sse_encode_u_8(b, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_brother_color_match,
@@ -785,7 +920,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 19,
             port: port_,
           );
         },
@@ -812,7 +947,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -842,7 +977,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 21,
             port: port_,
           );
         },
@@ -874,7 +1009,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_polygon_2_d(polygons, serializer);
           sse_encode_f_64(toleranceMm, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 22)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_polygon_2_d,
@@ -907,7 +1042,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 23,
             port: port_,
           );
         },

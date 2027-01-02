@@ -13,6 +13,7 @@ import '../src/rust/model/stitch_plan.dart';
 import '../src/rust/trace/vtracer_engine.dart';
 import 'bezier_path.dart';
 import 'fabric_presets.dart';
+import 'swatch_library.dart';
 import 'text_lettering.dart';
 
 /// Supported machine-stitch binary and vector export formats.
@@ -21,6 +22,9 @@ enum EmbroideryExportFormat {
   dst,
   jef,
   exp,
+  vp3,
+  xxx,
+  hus,
   svg;
 
   String get extension => switch (this) {
@@ -28,6 +32,9 @@ enum EmbroideryExportFormat {
         EmbroideryExportFormat.dst => '.dst',
         EmbroideryExportFormat.jef => '.jef',
         EmbroideryExportFormat.exp => '.exp',
+        EmbroideryExportFormat.vp3 => '.vp3',
+        EmbroideryExportFormat.xxx => '.xxx',
+        EmbroideryExportFormat.hus => '.hus',
         EmbroideryExportFormat.svg => '.svg',
       };
 
@@ -36,6 +43,9 @@ enum EmbroideryExportFormat {
         EmbroideryExportFormat.dst => '.DST (Tajima)',
         EmbroideryExportFormat.jef => '.JEF (Janome)',
         EmbroideryExportFormat.exp => '.EXP (Melco / Bernina)',
+        EmbroideryExportFormat.vp3 => '.VP3 (Pfaff / Husqvarna)',
+        EmbroideryExportFormat.xxx => '.XXX (Singer)',
+        EmbroideryExportFormat.hus => '.HUS (Husqvarna)',
         EmbroideryExportFormat.svg => '.SVG (Vector)',
       };
 }
@@ -54,7 +64,7 @@ class UnsupportedProjectVersionException extends FormatException {
 }
 
 /// Current `.ostitch` JSON project schema version.
-const int ostitchSchemaVersion = 3;
+const int ostitchSchemaVersion = 4;
 
 /// Canonical format identifier stored inside `.ostitch` JSON project files.
 const String ostitchFormatId = 'open-stitch-studio';
@@ -197,6 +207,604 @@ class StudioColorway {
   }
 }
 
+/// Stroke endpoint cap style for vector rendering and SVG export.
+enum VectorStrokeCap {
+  butt,
+  round,
+  square;
+
+  String get svgName => name;
+}
+
+/// Stroke corner join style for vector rendering and SVG export.
+enum VectorStrokeJoin {
+  miter,
+  round,
+  bevel;
+
+  String get svgName => name;
+}
+
+/// Stroke alignment relative to closed path boundaries.
+enum VectorStrokeAlign {
+  center,
+  inside,
+  outside;
+}
+
+/// Preset dash patterns (lengths in millimeters).
+enum StrokeDashPreset {
+  solid,
+  dashed,
+  dotted,
+  dashDot,
+  custom;
+
+  List<double> get patternMm => switch (this) {
+        StrokeDashPreset.solid => const <double>[],
+        StrokeDashPreset.dashed => const <double>[3.0, 2.0],
+        StrokeDashPreset.dotted => const <double>[0.5, 1.5],
+        StrokeDashPreset.dashDot => const <double>[4.0, 1.5, 0.5, 1.5],
+        StrokeDashPreset.custom => const <double>[2.0, 1.0],
+      };
+
+  static StrokeDashPreset fromPattern(List<double> pattern) {
+    if (pattern.isEmpty) return StrokeDashPreset.solid;
+    bool matches(List<double> other) {
+      if (pattern.length != other.length) return false;
+      for (var i = 0; i < pattern.length; i++) {
+        if ((pattern[i] - other[i]).abs() > 0.05) return false;
+      }
+      return true;
+    }
+
+    if (matches(StrokeDashPreset.dashed.patternMm)) {
+      return StrokeDashPreset.dashed;
+    }
+    if (matches(StrokeDashPreset.dotted.patternMm)) {
+      return StrokeDashPreset.dotted;
+    }
+    if (matches(StrokeDashPreset.dashDot.patternMm)) {
+      return StrokeDashPreset.dashDot;
+    }
+    return StrokeDashPreset.custom;
+  }
+}
+
+/// Compositing blend modes supported per object, layer, and appearance entry.
+enum VectorBlendMode {
+  normal,
+  multiply,
+  screen,
+  overlay,
+  darken,
+  lighten,
+  difference;
+
+  String get svgCssName => name;
+}
+
+/// Gradient geometry type (linear or radial).
+enum VectorGradientType {
+  linear,
+  radial;
+}
+
+/// Color stop belonging to a [VectorGradient].
+class GradientStop {
+  const GradientStop({
+    required this.offset,
+    required this.argb,
+    required this.brotherIndex,
+  });
+
+  final double offset;
+  final int argb;
+  final int brotherIndex;
+
+  int get r => (argb >> 16) & 0xFF;
+  int get g => (argb >> 8) & 0xFF;
+  int get b => argb & 0xFF;
+
+  String get hex {
+    String h(int v) => (v & 0xFF).toRadixString(16).padLeft(2, '0').toUpperCase();
+    return '#${h(r)}${h(g)}${h(b)}';
+  }
+
+  GradientStop copyWith({
+    double? offset,
+    int? argb,
+    int? brotherIndex,
+  }) =>
+      GradientStop(
+        offset: (offset ?? this.offset).clamp(0.0, 1.0),
+        argb: argb ?? this.argb,
+        brotherIndex: (brotherIndex ?? this.brotherIndex).clamp(1, 64),
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'offset': offset,
+        'argb': argb,
+        'brotherIndex': brotherIndex,
+      };
+
+  factory GradientStop.fromJson(Map<String, dynamic> json) {
+    final argb = _readInt(json['argb'], 0xFF000000);
+    final r = (argb >> 16) & 0xFF;
+    final g = (argb >> 8) & 0xFF;
+    final b = argb & 0xFF;
+    return GradientStop(
+      offset: _readDouble(json['offset'], 0.0).clamp(0.0, 1.0),
+      argb: argb,
+      brotherIndex: _readInt(
+        json['brotherIndex'],
+        ThreadCharts.findNearestBrotherIndexLab(r, g, b),
+      ).clamp(1, 64),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is GradientStop &&
+          (other.offset - offset).abs() < 1e-4 &&
+          other.argb == argb &&
+          other.brotherIndex == brotherIndex);
+
+  @override
+  int get hashCode => Object.hash((offset * 1000).round(), argb, brotherIndex);
+}
+
+/// Linear or radial gradient fill definition with stitch-quantization helper.
+class VectorGradient {
+  const VectorGradient({
+    this.type = VectorGradientType.linear,
+    this.angleDeg = 0.0,
+    this.centerX = 0.5,
+    this.centerY = 0.5,
+    this.radius = 0.5,
+    required this.stops,
+  });
+
+  final VectorGradientType type;
+  final double angleDeg;
+  final double centerX;
+  final double centerY;
+  final double radius;
+  final List<GradientStop> stops;
+
+  List<GradientStop> get sortedStops {
+    final copy = List<GradientStop>.from(stops);
+    copy.sort((a, b) => a.offset.compareTo(b.offset));
+    return copy;
+  }
+
+  /// Samples the interpolated RGB color at [t] in `[0, 1]`.
+  int sampleArgb(double t) {
+    final s = sortedStops;
+    if (s.isEmpty) return 0xFF000000;
+    if (s.length == 1 || t <= s.first.offset) return s.first.argb;
+    if (t >= s.last.offset) return s.last.argb;
+    for (var i = 0; i < s.length - 1; i++) {
+      final a = s[i];
+      final b = s[i + 1];
+      if (t >= a.offset && t <= b.offset) {
+        final span = b.offset - a.offset;
+        final frac = span <= 1e-6 ? 0.0 : (t - a.offset) / span;
+        final r = (a.r + (b.r - a.r) * frac).round().clamp(0, 255);
+        final g = (a.g + (b.g - a.g) * frac).round().clamp(0, 255);
+        final bl = (a.b + (b.b - a.b) * frac).round().clamp(0, 255);
+        return 0xFF000000 | (r << 16) | (g << 8) | bl;
+      }
+    }
+    return s.last.argb;
+  }
+
+  /// Quantizes smooth gradient stops into [bands] discrete embroidery thread stops.
+  List<GradientStop> quantizeStopsToBands(int bands) {
+    final count = bands.clamp(2, 8);
+    return List<GradientStop>.generate(count, (i) {
+      final t = count == 1 ? 0.0 : i / (count - 1);
+      final argb = sampleArgb(t);
+      final r = (argb >> 16) & 0xFF;
+      final g = (argb >> 8) & 0xFF;
+      final b = argb & 0xFF;
+      final bi = ThreadCharts.findNearestBrotherIndexLab(r, g, b);
+      final bc = BrotherPalette.byIndex(bi);
+      return GradientStop(
+        offset: t,
+        argb: bc.argb,
+        brotherIndex: bi,
+      );
+    }, growable: false);
+  }
+
+  VectorGradient copyWith({
+    VectorGradientType? type,
+    double? angleDeg,
+    double? centerX,
+    double? centerY,
+    double? radius,
+    List<GradientStop>? stops,
+  }) =>
+      VectorGradient(
+        type: type ?? this.type,
+        angleDeg: angleDeg ?? this.angleDeg,
+        centerX: (centerX ?? this.centerX).clamp(0.0, 1.0),
+        centerY: (centerY ?? this.centerY).clamp(0.0, 1.0),
+        radius: (radius ?? this.radius).clamp(0.05, 2.0),
+        stops: stops ?? this.stops,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'type': type.name,
+        'angleDeg': angleDeg,
+        'centerX': centerX,
+        'centerY': centerY,
+        'radius': radius,
+        'stops': stops.map((s) => s.toJson()).toList(growable: false),
+      };
+
+  factory VectorGradient.fromJson(Map<String, dynamic> json) {
+    final rawStops = json['stops'];
+    final stops = rawStops is List
+        ? rawStops
+            .whereType<Map<String, dynamic>>()
+            .map(GradientStop.fromJson)
+            .toList(growable: false)
+        : const <GradientStop>[
+            GradientStop(offset: 0.0, argb: 0xFF000000, brotherIndex: 20),
+            GradientStop(offset: 1.0, argb: 0xFFFFFFFF, brotherIndex: 29),
+          ];
+    return VectorGradient(
+      type: _readEnumByName(
+        json['type'],
+        VectorGradientType.values,
+        VectorGradientType.linear,
+      ),
+      angleDeg: _readDouble(json['angleDeg'], 0.0),
+      centerX: _readDouble(json['centerX'], 0.5).clamp(0.0, 1.0),
+      centerY: _readDouble(json['centerY'], 0.5).clamp(0.0, 1.0),
+      radius: _readDouble(json['radius'], 0.5).clamp(0.05, 2.0),
+      stops: stops.length >= 2
+          ? stops
+          : const <GradientStop>[
+              GradientStop(offset: 0.0, argb: 0xFF000000, brotherIndex: 20),
+              GradientStop(offset: 1.0, argb: 0xFFFFFFFF, brotherIndex: 29),
+            ],
+    );
+  }
+}
+
+/// Kind of layer entry in a multi-fill / multi-stroke appearance stack.
+enum AppearanceEntryKind {
+  fill,
+  stroke;
+}
+
+/// Single ordered fill or stroke entry inside an object's appearance stack.
+class AppearanceStackEntry {
+  const AppearanceStackEntry({
+    required this.id,
+    required this.kind,
+    this.visible = true,
+    required this.colorArgb,
+    required this.brotherIndex,
+    this.opacity = 1.0,
+    this.blendMode = VectorBlendMode.normal,
+    this.gradient,
+    this.strokeWidthMm = 0.8,
+    this.strokeCap = VectorStrokeCap.round,
+    this.strokeJoin = VectorStrokeJoin.round,
+    this.strokeAlign = VectorStrokeAlign.center,
+    this.dashPattern = const <double>[],
+    this.linkedSwatchId,
+  });
+
+  final String id;
+  final AppearanceEntryKind kind;
+  final bool visible;
+  final int colorArgb;
+  final int brotherIndex;
+  final double opacity;
+  final VectorBlendMode blendMode;
+  final VectorGradient? gradient;
+  final double strokeWidthMm;
+  final VectorStrokeCap strokeCap;
+  final VectorStrokeJoin strokeJoin;
+  final VectorStrokeAlign strokeAlign;
+  final List<double> dashPattern;
+  final String? linkedSwatchId;
+
+  AppearanceStackEntry copyWith({
+    String? id,
+    AppearanceEntryKind? kind,
+    bool? visible,
+    int? colorArgb,
+    int? brotherIndex,
+    double? opacity,
+    VectorBlendMode? blendMode,
+    Object? gradient = _unset,
+    double? strokeWidthMm,
+    VectorStrokeCap? strokeCap,
+    VectorStrokeJoin? strokeJoin,
+    VectorStrokeAlign? strokeAlign,
+    List<double>? dashPattern,
+    Object? linkedSwatchId = _unset,
+  }) =>
+      AppearanceStackEntry(
+        id: id ?? this.id,
+        kind: kind ?? this.kind,
+        visible: visible ?? this.visible,
+        colorArgb: colorArgb ?? this.colorArgb,
+        brotherIndex: (brotherIndex ?? this.brotherIndex).clamp(1, 64),
+        opacity: (opacity ?? this.opacity).clamp(0.0, 1.0),
+        blendMode: blendMode ?? this.blendMode,
+        gradient: identical(gradient, _unset)
+            ? this.gradient
+            : gradient as VectorGradient?,
+        strokeWidthMm: (strokeWidthMm ?? this.strokeWidthMm).clamp(0.1, 20.0),
+        strokeCap: strokeCap ?? this.strokeCap,
+        strokeJoin: strokeJoin ?? this.strokeJoin,
+        strokeAlign: strokeAlign ?? this.strokeAlign,
+        dashPattern: dashPattern ?? this.dashPattern,
+        linkedSwatchId: identical(linkedSwatchId, _unset)
+            ? this.linkedSwatchId
+            : linkedSwatchId as String?,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'kind': kind.name,
+        'visible': visible,
+        'colorArgb': colorArgb,
+        'brotherIndex': brotherIndex,
+        'opacity': opacity,
+        'blendMode': blendMode.name,
+        if (gradient != null) 'gradient': gradient!.toJson(),
+        'strokeWidthMm': strokeWidthMm,
+        'strokeCap': strokeCap.name,
+        'strokeJoin': strokeJoin.name,
+        'strokeAlign': strokeAlign.name,
+        if (dashPattern.isNotEmpty) 'dashPattern': dashPattern,
+        if (linkedSwatchId != null) 'linkedSwatchId': linkedSwatchId,
+      };
+
+  factory AppearanceStackEntry.fromJson(Map<String, dynamic> json) {
+    final argb = _readInt(json['colorArgb'], 0xFF000000);
+    final r = (argb >> 16) & 0xFF;
+    final g = (argb >> 8) & 0xFF;
+    final b = argb & 0xFF;
+    final rawDash = json['dashPattern'];
+    final dashPattern = rawDash is List
+        ? rawDash
+            .whereType<num>()
+            .map((n) => n.toDouble())
+            .where((v) => v.isFinite && v > 0)
+            .toList(growable: false)
+        : const <double>[];
+    return AppearanceStackEntry(
+      id: json['id'] is String ? json['id'] as String : 'ap_1',
+      kind: _readEnumByName(
+        json['kind'],
+        AppearanceEntryKind.values,
+        AppearanceEntryKind.fill,
+      ),
+      visible: _readBool(json['visible'], true),
+      colorArgb: argb,
+      brotherIndex: _readInt(
+        json['brotherIndex'],
+        ThreadCharts.findNearestBrotherIndexLab(r, g, b),
+      ).clamp(1, 64),
+      opacity: _readDouble(json['opacity'], 1.0).clamp(0.0, 1.0),
+      blendMode: _readEnumByName(
+        json['blendMode'],
+        VectorBlendMode.values,
+        VectorBlendMode.normal,
+      ),
+      gradient: json['gradient'] is Map<String, dynamic>
+          ? VectorGradient.fromJson(json['gradient'] as Map<String, dynamic>)
+          : null,
+      strokeWidthMm: _readDouble(json['strokeWidthMm'], 0.8).clamp(0.1, 20.0),
+      strokeCap: _readEnumByName(
+        json['strokeCap'],
+        VectorStrokeCap.values,
+        VectorStrokeCap.round,
+      ),
+      strokeJoin: _readEnumByName(
+        json['strokeJoin'],
+        VectorStrokeJoin.values,
+        VectorStrokeJoin.round,
+      ),
+      strokeAlign: _readEnumByName(
+        json['strokeAlign'],
+        VectorStrokeAlign.values,
+        VectorStrokeAlign.center,
+      ),
+      dashPattern: dashPattern,
+      linkedSwatchId: json['linkedSwatchId'] is String
+          ? json['linkedSwatchId'] as String
+          : null,
+    );
+  }
+}
+
+/// Hierarchical layer / sublayer node in Vector mode supporting color tags,
+/// visibility, lock, expansion state, opacity, and blend mode.
+class StudioLayer {
+  const StudioLayer({
+    required this.id,
+    required this.name,
+    this.parentLayerId,
+    this.colorTagArgb = 0xFF3B82F6,
+    this.visible = true,
+    this.locked = false,
+    this.expanded = true,
+    this.opacity = 1.0,
+    this.blendMode = VectorBlendMode.normal,
+  });
+
+  final String id;
+  final String name;
+  final String? parentLayerId;
+  final int colorTagArgb;
+  final bool visible;
+  final bool locked;
+  final bool expanded;
+  final double opacity;
+  final VectorBlendMode blendMode;
+
+  StudioLayer copyWith({
+    String? id,
+    String? name,
+    Object? parentLayerId = _unset,
+    int? colorTagArgb,
+    bool? visible,
+    bool? locked,
+    bool? expanded,
+    double? opacity,
+    VectorBlendMode? blendMode,
+  }) =>
+      StudioLayer(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        parentLayerId: identical(parentLayerId, _unset)
+            ? this.parentLayerId
+            : parentLayerId as String?,
+        colorTagArgb: colorTagArgb ?? this.colorTagArgb,
+        visible: visible ?? this.visible,
+        locked: locked ?? this.locked,
+        expanded: expanded ?? this.expanded,
+        opacity: (opacity ?? this.opacity).clamp(0.0, 1.0),
+        blendMode: blendMode ?? this.blendMode,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        if (parentLayerId != null) 'parentLayerId': parentLayerId,
+        'colorTagArgb': colorTagArgb,
+        'visible': visible,
+        'locked': locked,
+        'expanded': expanded,
+        if (opacity < 0.999) 'opacity': opacity,
+        if (blendMode != VectorBlendMode.normal) 'blendMode': blendMode.name,
+      };
+
+  factory StudioLayer.fromJson(Map<String, dynamic> json) => StudioLayer(
+        id: json['id'] is String ? json['id'] as String : 'layer_1',
+        name: json['name'] is String ? json['name'] as String : 'Layer',
+        parentLayerId: json['parentLayerId'] is String
+            ? json['parentLayerId'] as String
+            : null,
+        colorTagArgb: _readInt(json['colorTagArgb'], 0xFF3B82F6),
+        visible: _readBool(json['visible'], true),
+        locked: _readBool(json['locked'], false),
+        expanded: _readBool(json['expanded'], true),
+        opacity: _readDouble(json['opacity'], 1.0).clamp(0.0, 1.0),
+        blendMode: _readEnumByName(
+          json['blendMode'],
+          VectorBlendMode.values,
+          VectorBlendMode.normal,
+        ),
+      );
+}
+
+/// Independent artboard / embroidery hoop frame inside a multi-hoop document.
+class StudioArtboard {
+  const StudioArtboard({
+    required this.id,
+    required this.name,
+    this.xMm = 0.0,
+    this.yMm = 0.0,
+    required this.widthMm,
+    required this.heightMm,
+  });
+
+  final String id;
+  final String name;
+  final double xMm;
+  final double yMm;
+  final double widthMm;
+  final double heightMm;
+
+  double get minX => xMm - widthMm * 0.5;
+  double get maxX => xMm + widthMm * 0.5;
+  double get minY => yMm - heightMm * 0.5;
+  double get maxY => yMm + heightMm * 0.5;
+
+  StudioArtboard copyWith({
+    String? id,
+    String? name,
+    double? xMm,
+    double? yMm,
+    double? widthMm,
+    double? heightMm,
+  }) =>
+      StudioArtboard(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        xMm: xMm ?? this.xMm,
+        yMm: yMm ?? this.yMm,
+        widthMm: (widthMm ?? this.widthMm).clamp(20.0, 500.0),
+        heightMm: (heightMm ?? this.heightMm).clamp(20.0, 500.0),
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'xMm': xMm,
+        'yMm': yMm,
+        'widthMm': widthMm,
+        'heightMm': heightMm,
+      };
+
+  factory StudioArtboard.fromJson(Map<String, dynamic> json) => StudioArtboard(
+        id: json['id'] is String ? json['id'] as String : 'ab_1',
+        name: json['name'] is String ? json['name'] as String : 'Artboard 1',
+        xMm: _readDouble(json['xMm'], 0.0),
+        yMm: _readDouble(json['yMm'], 0.0),
+        widthMm: _readDouble(json['widthMm'], 100.0).clamp(20.0, 500.0),
+        heightMm: _readDouble(json['heightMm'], 100.0).clamp(20.0, 500.0),
+      );
+}
+
+/// Custom draggable ruler guide stored in hoop-millimeter coordinates.
+class RulerGuide {
+  const RulerGuide({
+    required this.id,
+    required this.isHorizontal,
+    required this.coordHoopMm,
+  });
+
+  final String id;
+  final bool isHorizontal;
+  final double coordHoopMm;
+
+  RulerGuide copyWith({
+    String? id,
+    bool? isHorizontal,
+    double? coordHoopMm,
+  }) =>
+      RulerGuide(
+        id: id ?? this.id,
+        isHorizontal: isHorizontal ?? this.isHorizontal,
+        coordHoopMm: coordHoopMm ?? this.coordHoopMm,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'isHorizontal': isHorizontal,
+        'coordHoopMm': coordHoopMm,
+      };
+
+  factory RulerGuide.fromJson(Map<String, dynamic> json) => RulerGuide(
+        id: json['id'] is String ? json['id'] as String : 'guide_1',
+        isHorizontal: _readBool(json['isHorizontal'], true),
+        coordHoopMm: _readDouble(json['coordHoopMm'], 0.0),
+      );
+}
+
 /// Versioned, self-contained JSON project document (`.ostitch`) preserving
 /// design metadata, machine preset, placement transforms, and every editable
 /// [StudioItem] including geometry, holes, satin rails, colors, visibility,
@@ -223,6 +831,11 @@ class StudioProjectDocument {
     this.activeFabricPresetId,
     this.colorways = const [],
     this.activeColorwayId,
+    this.documentSwatches = const [],
+    this.layers = const [],
+    this.artboards = const [],
+    this.activeArtboardId,
+    this.guides = const [],
   });
 
   final int version;
@@ -245,6 +858,11 @@ class StudioProjectDocument {
   final FabricPresetId? activeFabricPresetId;
   final List<StudioColorway> colorways;
   final String? activeColorwayId;
+  final List<DocumentSwatch> documentSwatches;
+  final List<StudioLayer> layers;
+  final List<StudioArtboard> artboards;
+  final String? activeArtboardId;
+  final List<RulerGuide> guides;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -272,6 +890,16 @@ class StudioProjectDocument {
       if (colorways.isNotEmpty)
         'colorways': colorways.map((c) => c.toJson()).toList(growable: false),
       if (activeColorwayId != null) 'activeColorwayId': activeColorwayId,
+      if (documentSwatches.isNotEmpty)
+        'documentSwatches':
+            documentSwatches.map((s) => s.toJson()).toList(growable: false),
+      if (layers.isNotEmpty)
+        'layers': layers.map((l) => l.toJson()).toList(growable: false),
+      if (artboards.isNotEmpty)
+        'artboards': artboards.map((a) => a.toJson()).toList(growable: false),
+      if (activeArtboardId != null) 'activeArtboardId': activeArtboardId,
+      if (guides.isNotEmpty)
+        'guides': guides.map((g) => g.toJson()).toList(growable: false),
       'items': items.map(_studioItemToJson).toList(growable: false),
     };
   }
@@ -345,6 +973,34 @@ class StudioProjectDocument {
             .map(StudioColorway.fromJson)
             .toList(growable: false)
         : const <StudioColorway>[];
+    final rawSwatches = json['documentSwatches'];
+    final documentSwatches = rawSwatches is List
+        ? rawSwatches
+            .whereType<Map<String, dynamic>>()
+            .map(DocumentSwatch.fromJson)
+            .toList(growable: false)
+        : const <DocumentSwatch>[];
+    final rawLayers = json['layers'];
+    final layers = rawLayers is List
+        ? rawLayers
+            .whereType<Map<String, dynamic>>()
+            .map(StudioLayer.fromJson)
+            .toList(growable: false)
+        : const <StudioLayer>[];
+    final rawArtboards = json['artboards'];
+    final artboards = rawArtboards is List
+        ? rawArtboards
+            .whereType<Map<String, dynamic>>()
+            .map(StudioArtboard.fromJson)
+            .toList(growable: false)
+        : const <StudioArtboard>[];
+    final rawGuides = json['guides'];
+    final guides = rawGuides is List
+        ? rawGuides
+            .whereType<Map<String, dynamic>>()
+            .map(RulerGuide.fromJson)
+            .toList(growable: false)
+        : const <RulerGuide>[];
 
     return StudioProjectDocument(
       version: rawVersion,
@@ -374,6 +1030,13 @@ class StudioProjectDocument {
       activeColorwayId: json['activeColorwayId'] is String
           ? json['activeColorwayId'] as String
           : null,
+      documentSwatches: documentSwatches,
+      layers: layers,
+      artboards: artboards,
+      activeArtboardId: json['activeArtboardId'] is String
+          ? json['activeArtboardId'] as String
+          : null,
+      guides: guides,
     );
   }
 
@@ -623,6 +1286,7 @@ Map<String, dynamic> _studioItemToJson(StudioItem item) {
     'excluded': item.excluded,
     'locked': item.locked,
     if (item.groupId != null) 'groupId': item.groupId,
+    if (item.layerId != null) 'layerId': item.layerId,
     if (item.bezierPath != null) 'bezierPath': item.bezierPath!.toJson(),
     if (item.textMeta != null) 'textMeta': item.textMeta!.toJson(),
     if (item.rectMeta != null) 'rectMeta': item.rectMeta!.toJson(),
@@ -636,6 +1300,23 @@ Map<String, dynamic> _studioItemToJson(StudioItem item) {
     if (item.strokeColorIndex != null)
       'strokeColorIndex': item.strokeColorIndex,
     'strokeWidthMm': item.strokeWidthMm,
+    if (item.strokeCap != VectorStrokeCap.round)
+      'strokeCap': item.strokeCap.name,
+    if (item.strokeJoin != VectorStrokeJoin.round)
+      'strokeJoin': item.strokeJoin.name,
+    if (item.strokeAlign != VectorStrokeAlign.center)
+      'strokeAlign': item.strokeAlign.name,
+    if (item.strokeDashPattern.isNotEmpty)
+      'strokeDashPattern': item.strokeDashPattern,
+    if (item.opacity < 0.999) 'opacity': item.opacity,
+    if (item.blendMode != VectorBlendMode.normal)
+      'blendMode': item.blendMode.name,
+    if (item.fillGradient != null)
+      'fillGradient': item.fillGradient!.toJson(),
+    if (item.appearanceStack.isNotEmpty)
+      'appearanceStack':
+          item.appearanceStack.map((e) => e.toJson()).toList(growable: false),
+    if (item.linkedSwatchId != null) 'linkedSwatchId': item.linkedSwatchId,
     'isDarkOutline': o.isDarkOutline,
     'stitchType': o.stitchType.name,
     'polygons': o.polygons.map(_polygonToJson).toList(growable: false),
@@ -688,6 +1369,7 @@ StudioItem _studioItemFromJson(Map<String, dynamic> json) {
     excluded: _readBool(json['excluded'], false),
     locked: _readBool(json['locked'], false),
     groupId: json['groupId'] is String ? json['groupId'] as String : null,
+    layerId: json['layerId'] is String ? json['layerId'] as String : null,
     bezierPath: json['bezierPath'] is Map<String, dynamic>
         ? StudioBezierPath.fromJson(json['bezierPath'] as Map<String, dynamic>)
         : null,
@@ -706,6 +1388,46 @@ StudioItem _studioItemFromJson(Map<String, dynamic> json) {
     hasFill: hasFill,
     strokeColorIndex: strokeColorIndex,
     strokeWidthMm: strokeWidthMm,
+    strokeCap: _readEnumByName(
+      json['strokeCap'],
+      VectorStrokeCap.values,
+      VectorStrokeCap.round,
+    ),
+    strokeJoin: _readEnumByName(
+      json['strokeJoin'],
+      VectorStrokeJoin.values,
+      VectorStrokeJoin.round,
+    ),
+    strokeAlign: _readEnumByName(
+      json['strokeAlign'],
+      VectorStrokeAlign.values,
+      VectorStrokeAlign.center,
+    ),
+    strokeDashPattern: json['strokeDashPattern'] is List
+        ? (json['strokeDashPattern'] as List)
+            .whereType<num>()
+            .map((n) => n.toDouble())
+            .where((v) => v.isFinite && v > 0)
+            .toList(growable: false)
+        : const <double>[],
+    opacity: _readDouble(json['opacity'], 1.0).clamp(0.0, 1.0),
+    blendMode: _readEnumByName(
+      json['blendMode'],
+      VectorBlendMode.values,
+      VectorBlendMode.normal,
+    ),
+    fillGradient: json['fillGradient'] is Map<String, dynamic>
+        ? VectorGradient.fromJson(json['fillGradient'] as Map<String, dynamic>)
+        : null,
+    appearanceStack: json['appearanceStack'] is List
+        ? (json['appearanceStack'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(AppearanceStackEntry.fromJson)
+            .toList(growable: false)
+        : const <AppearanceStackEntry>[],
+    linkedSwatchId: json['linkedSwatchId'] is String
+        ? json['linkedSwatchId'] as String
+        : null,
   );
 }
 
@@ -789,6 +1511,8 @@ enum StudioTool {
   drawEllipse,
   drawPolygon,
   drawLine,
+  drawArc,
+  drawSpiral,
   pan,
   drawRunning,
   drawSatin,
@@ -1038,6 +1762,61 @@ List<Point2D> buildVectorPrimitiveRing({
   };
 }
 
+/// Generates an elliptical arc polyline (or closed pie wedge when [closedPie] is true).
+List<Point2D> buildArcPolyline(
+  double x0,
+  double y0,
+  double x1,
+  double y1, {
+  double startAngleDeg = -90.0,
+  double sweepAngleDeg = 270.0,
+  int segments = 48,
+  bool closedPie = false,
+}) {
+  final cx = (x0 + x1) * 0.5;
+  final cy = (y0 + y1) * 0.5;
+  final rx = math.max(0.5, (x1 - x0).abs() * 0.5);
+  final ry = math.max(0.5, (y1 - y0).abs() * 0.5);
+  final sweep = sweepAngleDeg.clamp(-359.0, 359.0);
+  final steps = segments.clamp(8, 128);
+  final pts = <Point2D>[];
+  if (closedPie) pts.add(Point2D(x: cx, y: cy));
+  for (var i = 0; i <= steps; i++) {
+    final deg = startAngleDeg + sweep * (i / steps);
+    final rad = deg * math.pi / 180.0;
+    pts.add(Point2D(x: cx + rx * math.cos(rad), y: cy + ry * math.sin(rad)));
+  }
+  return pts;
+}
+
+/// Generates an Archimedean spiral polyline inscribed in the drag bounding box.
+List<Point2D> buildSpiralPolyline(
+  double x0,
+  double y0,
+  double x1,
+  double y1, {
+  double turns = 3.0,
+  double innerRatio = 0.08,
+  int stepsPerTurn = 32,
+}) {
+  final cx = (x0 + x1) * 0.5;
+  final cy = (y0 + y1) * 0.5;
+  final rx = math.max(0.5, (x1 - x0).abs() * 0.5);
+  final ry = math.max(0.5, (y1 - y0).abs() * 0.5);
+  final safeTurns = turns.clamp(0.5, 12.0);
+  final startR = innerRatio.clamp(0.0, 0.5);
+  final totalSteps = (safeTurns * stepsPerTurn).round().clamp(16, 480);
+  return List<Point2D>.generate(totalSteps + 1, (i) {
+    final t = i / totalSteps;
+    final theta = t * safeTurns * 2.0 * math.pi;
+    final frac = startR + (1.0 - startR) * t;
+    return Point2D(
+      x: cx + rx * frac * math.cos(theta),
+      y: cy + ry * frac * math.sin(theta),
+    );
+  }, growable: false);
+}
+
 /// Wrapper around a Rust [StudioObject] storing studio-only UI state
 /// (`excluded` for soft-delete/restore, `locked` to prevent edits, optional
 /// `groupId` for Vector mode grouping, optional [bezierPath] metadata, and
@@ -1048,6 +1827,7 @@ class StudioItem {
     this.excluded = false,
     this.locked = false,
     this.groupId,
+    this.layerId,
     this.bezierPath,
     this.textMeta,
     this.rectMeta,
@@ -1058,12 +1838,22 @@ class StudioItem {
     this.hasFill = true,
     this.strokeColorIndex,
     this.strokeWidthMm = 0.0,
+    this.strokeCap = VectorStrokeCap.round,
+    this.strokeJoin = VectorStrokeJoin.round,
+    this.strokeAlign = VectorStrokeAlign.center,
+    this.strokeDashPattern = const <double>[],
+    this.opacity = 1.0,
+    this.blendMode = VectorBlendMode.normal,
+    this.fillGradient,
+    this.appearanceStack = const <AppearanceStackEntry>[],
+    this.linkedSwatchId,
   });
 
   final StudioObject baseObject;
   final bool excluded;
   final bool locked;
   final String? groupId;
+  final String? layerId;
   final StudioBezierPath? bezierPath;
   final StudioTextMeta? textMeta;
   final StudioRectMeta? rectMeta;
@@ -1074,6 +1864,15 @@ class StudioItem {
   final bool hasFill;
   final int? strokeColorIndex;
   final double strokeWidthMm;
+  final VectorStrokeCap strokeCap;
+  final VectorStrokeJoin strokeJoin;
+  final VectorStrokeAlign strokeAlign;
+  final List<double> strokeDashPattern;
+  final double opacity;
+  final VectorBlendMode blendMode;
+  final VectorGradient? fillGradient;
+  final List<AppearanceStackEntry> appearanceStack;
+  final String? linkedSwatchId;
 
   String get id => baseObject.id;
   bool get visible => baseObject.visible;
@@ -1106,6 +1905,7 @@ class StudioItem {
     bool? excluded,
     bool? locked,
     Object? groupId = _unset,
+    Object? layerId = _unset,
     Object? bezierPath = _unset,
     Object? textMeta = _unset,
     Object? rectMeta = _unset,
@@ -1116,12 +1916,22 @@ class StudioItem {
     bool? hasFill,
     Object? strokeColorIndex = _unset,
     double? strokeWidthMm,
+    VectorStrokeCap? strokeCap,
+    VectorStrokeJoin? strokeJoin,
+    VectorStrokeAlign? strokeAlign,
+    List<double>? strokeDashPattern,
+    double? opacity,
+    VectorBlendMode? blendMode,
+    Object? fillGradient = _unset,
+    List<AppearanceStackEntry>? appearanceStack,
+    Object? linkedSwatchId = _unset,
   }) {
     return StudioItem(
       baseObject: baseObject ?? this.baseObject,
       excluded: excluded ?? this.excluded,
       locked: locked ?? this.locked,
       groupId: identical(groupId, _unset) ? this.groupId : groupId as String?,
+      layerId: identical(layerId, _unset) ? this.layerId : layerId as String?,
       bezierPath: identical(bezierPath, _unset)
           ? this.bezierPath
           : bezierPath as StudioBezierPath?,
@@ -1146,6 +1956,19 @@ class StudioItem {
           ? this.strokeColorIndex
           : strokeColorIndex as int?,
       strokeWidthMm: strokeWidthMm ?? this.strokeWidthMm,
+      strokeCap: strokeCap ?? this.strokeCap,
+      strokeJoin: strokeJoin ?? this.strokeJoin,
+      strokeAlign: strokeAlign ?? this.strokeAlign,
+      strokeDashPattern: strokeDashPattern ?? this.strokeDashPattern,
+      opacity: opacity ?? this.opacity,
+      blendMode: blendMode ?? this.blendMode,
+      fillGradient: identical(fillGradient, _unset)
+          ? this.fillGradient
+          : fillGradient as VectorGradient?,
+      appearanceStack: appearanceStack ?? this.appearanceStack,
+      linkedSwatchId: identical(linkedSwatchId, _unset)
+          ? this.linkedSwatchId
+          : linkedSwatchId as String?,
     );
   }
 }

@@ -85,7 +85,7 @@ void main() {
       final jsonStr = ctrl.serializeProjectJson();
       final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
       expect(decoded['version'], ostitchSchemaVersion);
-      expect(decoded['version'], 3);
+      expect(decoded['version'], 4);
 
       final reloaded = StudioController(engine: engine);
       await reloaded.loadProjectJson(jsonStr, fileName: 'text_v3.ostitch');

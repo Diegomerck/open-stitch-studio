@@ -105,6 +105,36 @@ pub fn export_exp(
     crate::export::exp::export_exp(&plan, &label, offset_x_mm, offset_y_mm)
 }
 
+/// Exports a `StitchPlan` to a valid binary Pfaff/Husqvarna `.VP3` buffer.
+pub fn export_vp3(
+    plan: StitchPlan,
+    label: String,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
+) -> Result<Vec<u8>> {
+    crate::export::vp3::export_vp3(&plan, &label, offset_x_mm, offset_y_mm)
+}
+
+/// Exports a `StitchPlan` to a valid binary Singer `.XXX` buffer.
+pub fn export_xxx(
+    plan: StitchPlan,
+    label: String,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
+) -> Result<Vec<u8>> {
+    crate::export::xxx::export_xxx(&plan, &label, offset_x_mm, offset_y_mm)
+}
+
+/// Exports a `StitchPlan` to a valid binary Husqvarna Viking `.HUS` buffer.
+pub fn export_hus(
+    plan: StitchPlan,
+    label: String,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
+) -> Result<Vec<u8>> {
+    crate::export::hus::export_hus(&plan, &label, offset_x_mm, offset_y_mm)
+}
+
 /// Applies a 2D boolean operation (`Union`, `Difference`, `Intersect`, or `Exclude`) to
 /// two closed polygon sets using `cavalier_contours`.
 pub fn boolean_polygons(

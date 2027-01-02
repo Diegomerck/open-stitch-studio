@@ -5,7 +5,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../l10n/app_strings.dart';
 import '../models/machine_preset.dart';
 import '../studio/recent_projects.dart';
+import '../studio/shortcut_registry.dart';
 import '../studio/snap_engine.dart';
+import '../studio/workspace_layout.dart';
 
 /// Supported background auto-save intervals in minutes.
 const List<int> supportedAutoSaveIntervalsMin = [1, 2, 5, 10];
@@ -63,6 +65,8 @@ class AppSettingsController extends ChangeNotifier {
     int initialMaxAutoSavesPerProject = 3,
     String? initialCustomAutoSaveDir,
     List<RecentProjectEntry> initialRecentProjects = const [],
+    List<WorkspaceLayoutPreset> initialWorkspacePresets = const [],
+    ShortcutMap? initialShortcuts,
   })  : _language = initialLanguage,
         _themeMode = initialThemeMode,
         _machinePresetId = initialMachinePresetId,
@@ -78,7 +82,10 @@ class AppSettingsController extends ChangeNotifier {
         _maxAutoSavesPerProject =
             normalizeMaxAutoSavesPerProject(initialMaxAutoSavesPerProject),
         _customAutoSaveDir = _normalizeOptionalDir(initialCustomAutoSaveDir),
-        _recentProjects = List<RecentProjectEntry>.from(initialRecentProjects);
+        _recentProjects = List<RecentProjectEntry>.from(initialRecentProjects),
+        _workspacePresets =
+            List<WorkspaceLayoutPreset>.from(initialWorkspacePresets),
+        _shortcuts = initialShortcuts ?? ShortcutMap.defaults;
 
   static String? _normalizeOptionalDir(String? raw) {
     final trimmed = raw?.trim();
@@ -100,6 +107,8 @@ class AppSettingsController extends ChangeNotifier {
       'oss_max_autosaves_per_project';
   static const String customAutoSaveDirKey = 'oss_custom_autosave_dir';
   static const String recentProjectsKey = 'oss_recent_projects_v1';
+  static const String workspacePresetsKey = 'oss_workspace_presets_v1';
+  static const String customShortcutsKey = 'oss_custom_shortcuts_v1';
 
   AppLanguage _language;
   ThemeMode _themeMode;
@@ -115,6 +124,8 @@ class AppSettingsController extends ChangeNotifier {
   int _maxAutoSavesPerProject;
   String? _customAutoSaveDir;
   List<RecentProjectEntry> _recentProjects;
+  List<WorkspaceLayoutPreset> _workspacePresets;
+  ShortcutMap _shortcuts;
 
   AppLanguage get language => _language;
   ThemeMode get themeMode => _themeMode;
@@ -135,6 +146,13 @@ class AppSettingsController extends ChangeNotifier {
   String? get customAutoSaveDir => _customAutoSaveDir;
   List<RecentProjectEntry> get recentProjects =>
       List.unmodifiable(_recentProjects);
+  List<WorkspaceLayoutPreset> get customWorkspacePresets =>
+      List.unmodifiable(_workspacePresets);
+  List<WorkspaceLayoutPreset> get allWorkspacePresets => [
+        ...WorkspacePresets.builtIns,
+        ..._workspacePresets,
+      ];
+  ShortcutMap get shortcuts => _shortcuts;
 
   AppStrings get strings => AppStrings.forLanguage(_language);
 
@@ -164,6 +182,8 @@ class AppSettingsController extends ChangeNotifier {
       final savedMaxAutoSaves = prefs.getInt(maxAutoSavesPerProjectKey);
       final savedCustomAutoSaveDir = prefs.getString(customAutoSaveDirKey);
       final savedRecentRaw = prefs.getString(recentProjectsKey);
+      final savedWsRaw = prefs.getString(workspacePresetsKey);
+      final savedShortcutsRaw = prefs.getString(customShortcutsKey);
 
       final nextLang = savedLang == 'en' ? AppLanguage.en : AppLanguage.es;
       final nextTheme =
@@ -192,6 +212,18 @@ class AppSettingsController extends ChangeNotifier {
           (savedRecentRaw != null && savedRecentRaw.isNotEmpty)
               ? decodeRecentProjectsJson(savedRecentRaw)
               : const <RecentProjectEntry>[];
+      final nextWorkspacePresets =
+          (savedWsRaw != null && savedWsRaw.isNotEmpty)
+              ? decodeWorkspacePresetsJson(savedWsRaw)
+              : const <WorkspaceLayoutPreset>[];
+      ShortcutMap nextShortcuts = ShortcutMap.defaults;
+      if (savedShortcutsRaw != null && savedShortcutsRaw.isNotEmpty) {
+        try {
+          nextShortcuts = ShortcutMap.fromJsonString(savedShortcutsRaw);
+        } catch (_) {
+          nextShortcuts = ShortcutMap.defaults;
+        }
+      }
 
       final changed = nextLang != _language ||
           nextTheme != _themeMode ||
@@ -222,6 +254,9 @@ class AppSettingsController extends ChangeNotifier {
       _maxAutoSavesPerProject = nextMaxAutoSaves;
       _customAutoSaveDir = nextCustomAutoSaveDir;
       _recentProjects = List<RecentProjectEntry>.from(nextRecentProjects);
+      _workspacePresets =
+          List<WorkspaceLayoutPreset>.from(nextWorkspacePresets);
+      _shortcuts = nextShortcuts;
       if (changed) notifyListeners();
     } catch (_) {
       // Safe fallback: keep current in-memory defaults.
@@ -520,6 +555,70 @@ class AppSettingsController extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(recentProjectsKey);
+    } catch (_) {}
+  }
+
+  /// Saves a user-defined workspace layout preset locally.
+  Future<void> saveWorkspacePreset(WorkspaceLayoutPreset preset) async {
+    final next = _workspacePresets.where((p) => p.id != preset.id).toList()
+      ..add(preset.copyWith(isBuiltIn: false));
+    _workspacePresets = next;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        workspacePresetsKey,
+        encodeWorkspacePresetsJson(_workspacePresets),
+      );
+    } catch (_) {}
+  }
+
+  /// Deletes a user-defined workspace layout preset by [id].
+  Future<void> deleteWorkspacePreset(String id) async {
+    final next = _workspacePresets.where((p) => p.id != id).toList();
+    if (next.length == _workspacePresets.length) return;
+    _workspacePresets = next;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        workspacePresetsKey,
+        encodeWorkspacePresetsJson(_workspacePresets),
+      );
+    } catch (_) {}
+  }
+
+  /// Rebinds [action] to [binding] and persists the custom keymap.
+  Future<void> setShortcutBinding(
+    StudioShortcutAction action,
+    ShortcutBinding binding,
+  ) async {
+    _shortcuts = _shortcuts.rebind(action, binding);
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(customShortcutsKey, _shortcuts.toJsonString());
+    } catch (_) {}
+  }
+
+  /// Restores all keyboard shortcuts to built-in defaults.
+  Future<void> resetShortcuts() async {
+    _shortcuts = ShortcutMap.defaults;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(customShortcutsKey);
+    } catch (_) {}
+  }
+
+  String exportShortcutsProfileJson() => _shortcuts.toJsonString();
+
+  Future<void> importShortcutsProfileJson(String raw) async {
+    _shortcuts = ShortcutMap.fromJsonString(raw);
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(customShortcutsKey, _shortcuts.toJsonString());
     } catch (_) {}
   }
 }

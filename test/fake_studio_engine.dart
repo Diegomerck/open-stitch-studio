@@ -27,6 +27,9 @@ class FakeStudioEngine implements StudioEngine {
   int exportDstCalls = 0;
   int exportJefCalls = 0;
   int exportExpCalls = 0;
+  int exportVp3Calls = 0;
+  int exportXxxCalls = 0;
+  int exportHusCalls = 0;
   int booleanCalls = 0;
   rust_bool.BooleanOpKind? lastBooleanOp;
   int pathfinderCalls = 0;
@@ -316,6 +319,42 @@ class FakeStudioEngine implements StudioEngine {
   }
 
   @override
+  Future<Uint8List> exportVp3({
+    required rust.StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    exportCalls++;
+    exportVp3Calls++;
+    return Uint8List.fromList([...('%vsm%'.codeUnits), 0x00]);
+  }
+
+  @override
+  Future<Uint8List> exportXxx({
+    required rust.StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    exportCalls++;
+    exportXxxCalls++;
+    return Uint8List.fromList([0x7F, 0x7F, 0x02, 0x14]);
+  }
+
+  @override
+  Future<Uint8List> exportHus({
+    required rust.StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    exportCalls++;
+    exportHusCalls++;
+    return Uint8List.fromList([0x5B, 0xAF, 0xC8, 0x00]);
+  }
+
+  @override
   Future<List<rust.Polygon2D>> booleanPolygons({
     required List<rust.Polygon2D> subject,
     required List<rust.Polygon2D> clip,
@@ -469,6 +508,31 @@ class FakeStudioEngine implements StudioEngine {
           }
         }
         return merged;
+      case rust_bool.PathfinderOpKind.crop:
+        if (layers.length < 2) return const [];
+        return [
+          rust_bool.PathfinderPiece(
+            sourceIndex: 0,
+            polygons: layers.first.polygons,
+          ),
+        ];
+      case rust_bool.PathfinderOpKind.outline:
+        return [
+          for (var i = 0; i < layers.length; i++)
+            rust_bool.PathfinderPiece(
+              sourceIndex: i,
+              polygons: layers[i]
+                  .polygons
+                  .map(
+                    (p) => rust.Polygon2D(
+                      outer: p.outer.length >= 3 ? [...p.outer, p.outer.first] : p.outer,
+                      holes: const [],
+                      areaMm2: -1.0,
+                    ),
+                  )
+                  .toList(growable: false),
+            ),
+        ];
     }
   }
 

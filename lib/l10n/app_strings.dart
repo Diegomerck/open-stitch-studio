@@ -476,8 +476,8 @@ class AppStrings {
   String get undoTooltip =>
       isEs ? 'Deshacer (Ctrl+Z)' : 'Undo (Ctrl+Z)';
   String get redoTooltip => isEs
-      ? 'Rehacer (Ctrl+Y / Ctrl+Shift+Z)'
-      : 'Redo (Ctrl+Y / Ctrl+Shift+Z)';
+      ? 'Rehacer (Ctrl+Shift+Z)'
+      : 'Redo (Ctrl+Shift+Z)';
   String get exportPesShort => isEs ? 'Exportar .PES' : 'Export .PES';
   String get exportPesTooltip => isEs
       ? 'Exporta el plan de puntadas activo como archivo binario Brother #PES0001.'
@@ -1782,4 +1782,266 @@ class AppStrings {
   String get shapeHintLine => isEs
       ? 'Línea (L): arrastra para trazar (Shift = 45°)'
       : 'Line (L): drag to draw (Shift = 45°)';
+
+  // =========================================================================
+  // Phase 10B Batch 2 — Group 1: Appearance & Color Parity
+  // =========================================================================
+
+  String get threadBrandRobisonAnton => 'Robison-Anton';
+  String get threadBrandSulky => 'Sulky 40';
+  String get threadBrandDmc => 'DMC';
+  String get threadDeltaENote => isEs
+      ? 'Coincidencia perceptual CIELAB ΔE00'
+      : 'Perceptual CIELAB ΔE00 matching';
+
+  // Stroke Cap / Join / Align / Dash
+  String get strokeCapLabel => isEs ? 'Extremo' : 'Cap';
+  String get strokeCapButt => isEs ? 'Recto' : 'Butt';
+  String get strokeCapRound => isEs ? 'Redondo' : 'Round';
+  String get strokeCapSquare => isEs ? 'Cuadrado' : 'Square';
+  String get strokeJoinLabel => isEs ? 'Unión' : 'Join';
+  String get strokeJoinMiter => isEs ? 'Inglete' : 'Miter';
+  String get strokeJoinRound => isEs ? 'Redonda' : 'Round';
+  String get strokeJoinBevel => isEs ? 'Bisel' : 'Bevel';
+  String get strokeAlignLabel => isEs ? 'Alineación' : 'Align';
+  String get strokeAlignCenter => isEs ? 'Centro' : 'Center';
+  String get strokeAlignInside => isEs ? 'Interior' : 'Inside';
+  String get strokeAlignOutside => isEs ? 'Exterior' : 'Outside';
+  String get strokeDashLabel => isEs ? 'Guiones' : 'Dash';
+  String get strokeDashSolid => isEs ? 'Sólido' : 'Solid';
+  String get strokeDashDashed => isEs ? 'Discontinuo' : 'Dashed';
+  String get strokeDashDotted => isEs ? 'Punteado' : 'Dotted';
+  String get strokeDashDashDot => isEs ? 'Raya-Punto' : 'Dash-Dot';
+
+  // Opacity & Blend Mode
+  String get opacityLabel => isEs ? 'Opacidad' : 'Opacity';
+  String get blendModeLabel => isEs ? 'Fusión' : 'Blend';
+  String blendModeName(String id) => switch (id) {
+        'multiply' => isEs ? 'Multiplicar' : 'Multiply',
+        'screen' => isEs ? 'Trama' : 'Screen',
+        'overlay' => isEs ? 'Superponer' : 'Overlay',
+        'darken' => isEs ? 'Oscurecer' : 'Darken',
+        'lighten' => isEs ? 'Aclarar' : 'Lighten',
+        'difference' => isEs ? 'Diferencia' : 'Difference',
+        _ => 'Normal',
+      };
+
+  // Gradients
+  String get gradientHeader => isEs ? 'Degradado' : 'Gradient';
+  String get gradientEnableLabel =>
+      isEs ? 'Usar degradado' : 'Use Gradient';
+  String get gradientLinear => isEs ? 'Lineal' : 'Linear';
+  String get gradientRadial => isEs ? 'Radial' : 'Radial';
+  String get gradientAngleLabel => isEs ? 'Ángulo' : 'Angle';
+  String get gradientRadiusLabel => isEs ? 'Radio' : 'Radius';
+  String get gradientStopsLabel => isEs ? 'Paradas' : 'Stops';
+  String get gradientAddStop => isEs ? '+ Parada' : '+ Stop';
+  String get gradientQuantizeButton =>
+      isEs ? 'Cuantizar a puntadas' : 'Quantize for Stitches';
+
+  // Appearance Stack
+  String get appearanceStackHeader =>
+      isEs ? 'Pila de apariencia' : 'Appearance Stack';
+  String get appearanceAddFill => isEs ? '+ Relleno' : '+ Fill';
+  String get appearanceAddStroke => isEs ? '+ Trazo' : '+ Stroke';
+  String get appearanceStackEmptyHint => isEs
+      ? 'Agrega rellenos o trazos extra para apilar estilos por objeto.'
+      : 'Add extra fills or strokes to stack multiple styles per object.';
+
+  // Document & Global Linked Swatches + .GPL / .ASE
+  String get documentSwatchesHeader =>
+      isEs ? 'Muestras del documento' : 'Document Swatches';
+  String get addSwatchButton => isEs ? '+ Muestra' : '+ Swatch';
+  String get swatchGlobalBadge => isEs ? 'Global' : 'Global';
+  String get swatchNameLabel => isEs ? 'Nombre' : 'Name';
+  String get swatchGlobalToggle =>
+      isEs ? 'Vincular globalmente (actualiza objetos enlazados)' : 'Global link (updates linked objects)';
+  String get importPaletteButton =>
+      isEs ? 'Importar .GPL/.ASE' : 'Import .GPL/.ASE';
+  String get exportGplButton => '.GPL';
+  String get exportAseButton => '.ASE';
+  String get swatchesEmptyHint => isEs
+      ? 'Crea muestras globales o importa paletas .GPL / .ASE.'
+      : 'Create global swatches or import .GPL / .ASE palettes.';
+  String paletteImportedMessage(int count) => isEs
+      ? 'Se importaron $count muestras de paleta.'
+      : 'Imported $count palette swatches.';
+  String get paletteExportedMessage => isEs
+      ? 'Paleta exportada correctamente.'
+      : 'Palette exported successfully.';
+
+  // =========================================================================
+  // Phase 10B Batch 2 — Group 2: Organization, Canvas & Navigation Parity
+  // =========================================================================
+
+  // Nested Layers & Isolation Mode
+  String get layersAddButton => isEs ? '+ Capa' : '+ Layer';
+  String get layersAddSublayerButton => isEs ? '+ Subcapa' : '+ Sublayer';
+  String get layersRenameTooltip => isEs ? 'Renombrar capa' : 'Rename layer';
+  String get layersIsolateTooltip =>
+      isEs ? 'Aislar capa / grupo (doble clic)' : 'Isolate layer / group (double-click)';
+  String get isolationExitButton => isEs ? 'Salir de aislamiento' : 'Exit Isolation';
+  String isolationBreadcrumb(String label) =>
+      isEs ? 'Aislado: $label' : 'Isolated: $label';
+  String get layersDefaultName => isEs ? 'Capa' : 'Layer';
+
+  // Artboards / Multi-Hoop Docs
+  String get artboardsHeader => isEs ? 'Mesas / Bastidores' : 'Artboards / Hoops';
+  String get addArtboardButton => isEs ? '+ Mesa' : '+ Artboard';
+  String get artboardEmptyHint => isEs
+      ? 'Usa un bastidor único o agrega múltiples mesas para diseños multi-bastidor.'
+      : 'Single hoop active. Add artboards for multi-hoop documents.';
+  String get exportActiveArtboardSvg =>
+      isEs ? 'Exportar mesa activa (.SVG)' : 'Export Active Artboard (.SVG)';
+
+  // Numeric per-object X/Y/W/H
+  String get numericBoundsHeader =>
+      isEs ? 'Posición y tamaño (mm)' : 'Position & Size (mm)';
+
+  // Snap-to-Segment / Intersection & Ruler Guides
+  String get menuSnapToSegments =>
+      isEs ? 'Ajustar a segmentos / intersecciones' : 'Snap to Segment / Intersection';
+  String get menuSnapToSegmentsTooltip => isEs
+      ? 'Ajusta el cursor a puntos medios e intersecciones entre trazos.'
+      : 'Snaps cursor to segment midpoints and path intersections.';
+  String get menuLockGuides => isEs ? 'Bloquear guías' : 'Lock Guides';
+  String get menuClearGuides => isEs ? 'Borrar guías' : 'Clear Guides';
+  String get menuAddGuideH => isEs ? 'Agregar guía horizontal' : 'Add Horizontal Guide';
+  String get menuAddGuideV => isEs ? 'Agregar guía vertical' : 'Add Vertical Guide';
+
+  // Navigator Minimap & Wireframe Mode (Ctrl+Y)
+  String get menuWireframeMode =>
+      isEs ? 'Modo esquema / alambre' : 'Wireframe / Outline Mode';
+  String get menuWireframeModeTooltip => isEs
+      ? 'Alterna la vista de contornos puros sin rellenos ni puntadas (Ctrl+Y).'
+      : 'Toggles pure outline wireframe view without fills or stitches (Ctrl+Y).';
+  String get wireframeBadge => isEs ? 'Esquema (Ctrl+Y)' : 'Wireframe (Ctrl+Y)';
+  String get menuNavigatorMinimap =>
+      isEs ? 'Minimapa navegador' : 'Navigator Minimap';
+  String get menuNavigatorMinimapTooltip => isEs
+      ? 'Muestra un mapa flotante para desplazarse rápidamente por el lienzo.'
+      : 'Shows a floating overview map for fast canvas navigation.';
+
+  // Workspace Layout Presets & Floating Palettes
+  String get menuWorkspacePresets =>
+      isEs ? 'Espacios de trabajo' : 'Workspace Presets';
+  String get menuFloatSequence =>
+      isEs ? 'Flotar panel Secuencia' : 'Float Sequence Panel';
+  String get menuFloatProperties =>
+      isEs ? 'Flotar panel Propiedades' : 'Float Properties Panel';
+  String get menuSaveWorkspacePreset =>
+      isEs ? 'Guardar espacio actual...' : 'Save Current Workspace...';
+  String get dockPanelTooltip => isEs ? 'Acoplar panel' : 'Dock panel';
+  String workspacePresetLabel(String id, String fallback) => switch (id) {
+        'default_studio' => isEs ? 'Estudio predeterminado' : 'Default Studio',
+        'vector_illustration' =>
+          isEs ? 'Ilustración vectorial' : 'Vector Illustration',
+        'embroidery_digitizing' =>
+          isEs ? 'Digitalización de bordado' : 'Embroidery Digitizing',
+        'compact_canvas' => isEs ? 'Lienzo compacto' : 'Compact Canvas',
+        _ => fallback,
+      };
+
+  // =========================================================================
+  // Phase 10B Batch 2 — Group 3: Drawing, Text & Pathfinder Polish
+  // =========================================================================
+
+  // Arc & Spiral primitives
+  String get toolArc => isEs ? 'Arco (A)' : 'Arc (A)';
+  String get toolArcTooltip => isEs
+      ? 'Arco (A): arrastra para dibujar un arco o sector circular.'
+      : 'Arc (A): drag to draw an elliptical arc or pie sector.';
+  String get toolSpiral => isEs ? 'Espiral (G)' : 'Spiral (G)';
+  String get toolSpiralTooltip => isEs
+      ? 'Espiral (G): arrastra para crear una espiral editable.'
+      : 'Spiral (G): drag to draw an editable spiral stroke.';
+  String get arcSweepLabel => isEs ? 'Barrido' : 'Sweep';
+  String get arcPieLabel => isEs ? 'Sector cerrado' : 'Closed Pie';
+  String get spiralTurnsLabel => isEs ? 'Vueltas' : 'Turns';
+
+  // Text on arbitrary path & custom TTF/OTF font picker
+  String get textOnPathLabel => isEs ? 'Texto en trazado' : 'Text on Path';
+  String get textOnPathNone => isEs ? 'Ninguno (libre)' : 'None (free)';
+  String get textPathOffsetLabel => isEs ? 'Desplazamiento inicial' : 'Start Offset';
+  String get textPathFlipLabel => isEs ? 'Invertir lado' : 'Flip Side';
+  String get textCustomFontLabel => isEs ? 'Fuente .TTF/.OTF' : 'Font .TTF/.OTF';
+  String get textLoadFontButton => isEs ? 'Cargar .TTF/.OTF...' : 'Load .TTF/.OTF...';
+  String get textBuiltInFontOption => isEs ? 'Integrada' : 'Built-in';
+  String textFontLoadedMessage(String name) => isEs
+      ? 'Fuente cargada: $name'
+      : 'Loaded font: $name';
+  String get textFontUnsupportedMessage => isEs
+      ? 'Formato de fuente no compatible (solo TrueType glyf).'
+      : 'Unsupported font table (TrueType glyf required).';
+
+  // Pathfinder Crop, Outline & Compound Paths
+  String get pathfinderCrop => isEs ? 'Recorte (Crop)' : 'Crop';
+  String get pathfinderCropTooltip => isEs
+      ? 'Recorta las capas inferiores usando la figura superior como máscara.'
+      : 'Clips lower layers using the topmost shape as a mask.';
+  String get pathfinderOutline => isEs ? 'Contorno (Outline)' : 'Outline';
+  String get pathfinderOutlineTooltip => isEs
+      ? 'Convierte los bordes cerrados en líneas abiertas de contorno.'
+      : 'Extracts closed boundaries into open stroke outlines.';
+  String get makeCompoundPath =>
+      isEs ? 'Crear trazado compuesto' : 'Make Compound Path';
+  String get releaseCompoundPath =>
+      isEs ? 'Soltar trazado compuesto' : 'Release Compound Path';
+
+  // =========================================================================
+  // Phase 10B Batch 2 — Group 4: Shell & Export Parity
+  // =========================================================================
+
+  // Rebindable Keyboard Shortcuts Editor
+  String get shortcutsEditorTitle =>
+      isEs ? 'Atajos de teclado' : 'Keyboard Shortcuts';
+  String get shortcutsEditorSubtitle => isEs
+      ? 'Haz clic en un atajo y presiona la nueva combinación (conflictos detectados).'
+      : 'Click a binding and press the new key chord (conflicts detected).';
+  String get shortcutsPressKeysHint =>
+      isEs ? 'Presiona tecla...' : 'Press key...';
+  String get shortcutsResetDefaults =>
+      isEs ? 'Restaurar predeterminados' : 'Reset Defaults';
+  String get shortcutsExportProfile =>
+      isEs ? 'Exportar perfil JSON' : 'Export JSON Profile';
+  String get shortcutsImportProfile =>
+      isEs ? 'Importar perfil JSON' : 'Import JSON Profile';
+  String get shortcutsConflictWarning =>
+      isEs ? 'Conflicto de atajo' : 'Shortcut conflict';
+
+  // PNG Export
+  String get exportFormatPngLabel => '.PNG (Image)';
+  String get exportFormatPngTooltip => isEs
+      ? 'Exporta una imagen PNG de alta resolución (transparente o fondo blanco).'
+      : 'Exports a high-DPI PNG image (transparent or white background).';
+  String get exportPngDialogTitle =>
+      isEs ? 'Exportar imagen .PNG' : 'Export .PNG Image';
+  String get exportPngTransparentBg =>
+      isEs ? 'Fondo transparente' : 'Transparent Background';
+  String get exportPngScaleLabel => isEs ? 'Escala / DPI' : 'Scale / DPI';
+  String get exportPngRenderStitches =>
+      isEs ? 'Renderizar puntadas (en vez de vectores)' : 'Render Stitches (instead of vectors)';
+
+  // VP3 / XXX / HUS Machine Exporters
+  String get exportFormatVp3Label => '.VP3 (Pfaff / Husqvarna)';
+  String get exportFormatVp3Tooltip => isEs
+      ? 'Exporta el diseño para máquinas Pfaff / Husqvarna Viking (.VP3).'
+      : 'Exports design for Pfaff / Husqvarna Viking machines (.VP3).';
+  String get exportFormatXxxLabel => '.XXX (Singer)';
+  String get exportFormatXxxTooltip => isEs
+      ? 'Exporta el diseño para máquinas Singer (.XXX).'
+      : 'Exports design for Singer machines (.XXX).';
+  String get exportFormatHusLabel => '.HUS (Husqvarna)';
+  String get exportFormatHusTooltip => isEs
+      ? 'Exporta el diseño para máquinas Husqvarna Viking (.HUS).'
+      : 'Exports design for Husqvarna Viking machines (.HUS).';
+  String get exportVp3DialogTitle => isEs
+      ? 'Exportar bordado Pfaff / Husqvarna .VP3'
+      : 'Export Pfaff / Husqvarna .VP3 Embroidery File';
+  String get exportXxxDialogTitle => isEs
+      ? 'Exportar bordado Singer .XXX'
+      : 'Export Singer .XXX Embroidery File';
+  String get exportHusDialogTitle => isEs
+      ? 'Exportar bordado Husqvarna .HUS'
+      : 'Export Husqvarna .HUS Embroidery File';
 }

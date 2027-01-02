@@ -163,7 +163,7 @@ void main() {
         expect(find.text('Método Satín / Plumetis'), findsOneWidget);
 
         // Redo re-applies Running Stitch.
-        await tester.tap(find.byTooltip('Rehacer (Ctrl+Y / Ctrl+Shift+Z)'));
+        await tester.tap(find.byTooltip('Rehacer (Ctrl+Shift+Z)'));
         await tester.pumpAndSettle();
         expect(find.text('Largo de pespunte'), findsOneWidget);
 

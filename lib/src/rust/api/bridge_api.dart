@@ -121,6 +121,45 @@ Future<Uint8List> exportExp({
   offsetYMm: offsetYMm,
 );
 
+/// Exports a `StitchPlan` to a valid binary Pfaff/Husqvarna `.VP3` buffer.
+Future<Uint8List> exportVp3({
+  required StitchPlan plan,
+  required String label,
+  required double offsetXMm,
+  required double offsetYMm,
+}) => RustLib.instance.api.crateApiBridgeApiExportVp3(
+  plan: plan,
+  label: label,
+  offsetXMm: offsetXMm,
+  offsetYMm: offsetYMm,
+);
+
+/// Exports a `StitchPlan` to a valid binary Singer `.XXX` buffer.
+Future<Uint8List> exportXxx({
+  required StitchPlan plan,
+  required String label,
+  required double offsetXMm,
+  required double offsetYMm,
+}) => RustLib.instance.api.crateApiBridgeApiExportXxx(
+  plan: plan,
+  label: label,
+  offsetXMm: offsetXMm,
+  offsetYMm: offsetYMm,
+);
+
+/// Exports a `StitchPlan` to a valid binary Husqvarna Viking `.HUS` buffer.
+Future<Uint8List> exportHus({
+  required StitchPlan plan,
+  required String label,
+  required double offsetXMm,
+  required double offsetYMm,
+}) => RustLib.instance.api.crateApiBridgeApiExportHus(
+  plan: plan,
+  label: label,
+  offsetXMm: offsetXMm,
+  offsetYMm: offsetYMm,
+);
+
 /// Applies a 2D boolean operation (`Union`, `Difference`, `Intersect`, or `Exclude`) to
 /// two closed polygon sets using `cavalier_contours`.
 Future<List<Polygon2D>> booleanPolygons({

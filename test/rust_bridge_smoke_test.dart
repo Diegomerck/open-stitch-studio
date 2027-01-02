@@ -304,6 +304,40 @@ void main() {
         }
       }
       expect(hasColorChange, isTrue);
+
+      final vp3Bytes = await exportVp3(
+        plan: plan,
+        label: 'Rust Test',
+        offsetXMm: 0.0,
+        offsetYMm: 0.0,
+      );
+      expect(vp3Bytes.length, greaterThan(32));
+      expect(ascii.decode(vp3Bytes.sublist(0, 5)), '%vsm%');
+      expect(vp3Bytes[5], 0);
+
+      final xxxBytes = await exportXxx(
+        plan: plan,
+        label: 'Rust Test',
+        offsetXMm: 0.0,
+        offsetYMm: 0.0,
+      );
+      expect(xxxBytes.length, greaterThanOrEqualTo(256 + 4 + 84));
+      expect(
+        xxxBytes.sublist(xxxBytes.length - 88, xxxBytes.length - 84),
+        [0x7F, 0x7F, 0x02, 0x14],
+      );
+
+      final husBytes = await exportHus(
+        plan: plan,
+        label: 'Rust Test',
+        offsetXMm: 0.0,
+        offsetYMm: 0.0,
+      );
+      expect(husBytes.length, greaterThan(42));
+      expect(
+        ByteData.sublistView(husBytes).getUint32(0, Endian.little),
+        0x00C8AF5B,
+      );
     },
   );
 

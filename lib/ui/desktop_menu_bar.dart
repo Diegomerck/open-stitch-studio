@@ -9,6 +9,7 @@ import '../studio/recent_projects.dart';
 import '../studio/snap_engine.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_models.dart';
+import '../studio/workspace_layout.dart';
 import 'app_settings.dart';
 
 /// Compact classic desktop MenuBar (`File`, `Edit`, `View`, `Object`, `Stitch`,
@@ -25,6 +26,7 @@ class DesktopMenuBar extends StatelessWidget {
     required this.onSaveProjectAs,
     required this.onImportFile,
     required this.onExportFormat,
+    this.onExportPng,
     this.onExportWorksheet,
     required this.onOpenSettings,
     required this.onExit,
@@ -38,6 +40,13 @@ class DesktopMenuBar extends StatelessWidget {
     this.onExpandStroke,
     required this.onToggleSequencePanel,
     required this.onTogglePropertiesPanel,
+    this.floatingSequence = false,
+    this.floatingProperties = false,
+    this.onToggleFloatSequence,
+    this.onToggleFloatProperties,
+    this.workspacePresets = const [],
+    this.onApplyWorkspacePreset,
+    this.onSaveWorkspacePreset,
     required this.onResetWorkspaceLayout,
     required this.onShowShortcuts,
     required this.onShowAbout,
@@ -58,6 +67,7 @@ class DesktopMenuBar extends StatelessWidget {
   final VoidCallback onSaveProjectAs;
   final VoidCallback onImportFile;
   final ValueChanged<EmbroideryExportFormat> onExportFormat;
+  final VoidCallback? onExportPng;
   final VoidCallback? onExportWorksheet;
   final VoidCallback onOpenSettings;
   final VoidCallback onExit;
@@ -71,6 +81,13 @@ class DesktopMenuBar extends StatelessWidget {
   final VoidCallback? onExpandStroke;
   final VoidCallback onToggleSequencePanel;
   final VoidCallback onTogglePropertiesPanel;
+  final bool floatingSequence;
+  final bool floatingProperties;
+  final VoidCallback? onToggleFloatSequence;
+  final VoidCallback? onToggleFloatProperties;
+  final List<WorkspaceLayoutPreset> workspacePresets;
+  final ValueChanged<WorkspaceLayoutPreset>? onApplyWorkspacePreset;
+  final VoidCallback? onSaveWorkspacePreset;
   final VoidCallback onResetWorkspaceLayout;
   final VoidCallback onShowShortcuts;
   final VoidCallback onShowAbout;
@@ -457,6 +474,33 @@ class DesktopMenuBar extends StatelessWidget {
                                   ? () => onExportFormat(EmbroideryExportFormat.exp)
                                   : null,
                             ),
+                            item(
+                              key: const ValueKey('menu_export_vp3'),
+                              label: s.exportFormatVp3Label,
+                              tooltip: s.exportFormatVp3Tooltip,
+                              icon: Icons.download_rounded,
+                              onPressed: canExportStitches
+                                  ? () => onExportFormat(EmbroideryExportFormat.vp3)
+                                  : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_export_xxx'),
+                              label: s.exportFormatXxxLabel,
+                              tooltip: s.exportFormatXxxTooltip,
+                              icon: Icons.download_rounded,
+                              onPressed: canExportStitches
+                                  ? () => onExportFormat(EmbroideryExportFormat.xxx)
+                                  : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_export_hus'),
+                              label: s.exportFormatHusLabel,
+                              tooltip: s.exportFormatHusTooltip,
+                              icon: Icons.download_rounded,
+                              onPressed: canExportStitches
+                                  ? () => onExportFormat(EmbroideryExportFormat.hus)
+                                  : null,
+                            ),
                             const Divider(height: 6),
                             item(
                               key: const ValueKey('menu_export_svg'),
@@ -465,6 +509,15 @@ class DesktopMenuBar extends StatelessWidget {
                               icon: Icons.polyline_rounded,
                               onPressed: canExportSvg
                                   ? () => onExportFormat(EmbroideryExportFormat.svg)
+                                  : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_export_png'),
+                              label: s.exportFormatPngLabel,
+                              tooltip: s.exportFormatPngTooltip,
+                              icon: Icons.image_outlined,
+                              onPressed: canExportSvg && onExportPng != null
+                                  ? onExportPng
                                   : null,
                             ),
                             item(
@@ -700,6 +753,21 @@ class DesktopMenuBar extends StatelessWidget {
                           checked: c.simulatorVisible,
                           onPressed: c.toggleSimulator,
                         ),
+                        item(
+                          key: const ValueKey('menu_view_wireframe'),
+                          label: s.menuWireframeMode,
+                          tooltip: s.menuWireframeModeTooltip,
+                          shortcut: 'Ctrl+Y',
+                          checked: c.wireframeMode,
+                          onPressed: c.toggleWireframeMode,
+                        ),
+                        item(
+                          key: const ValueKey('menu_view_minimap'),
+                          label: s.menuNavigatorMinimap,
+                          tooltip: s.menuNavigatorMinimapTooltip,
+                          checked: c.showNavigatorMinimap,
+                          onPressed: c.toggleNavigatorMinimap,
+                        ),
                         const Divider(height: 6),
                         item(
                           key: const ValueKey('menu_view_snap_grid'),
@@ -716,11 +784,50 @@ class DesktopMenuBar extends StatelessWidget {
                           onPressed: onToggleSnapToPoints,
                         ),
                         item(
+                          key: const ValueKey('menu_view_snap_segments'),
+                          label: s.menuSnapToSegments,
+                          tooltip: s.menuSnapToSegmentsTooltip,
+                          checked: c.snapToSegments,
+                          onPressed: c.toggleSnapToSegments,
+                        ),
+                        item(
                           key: const ValueKey('menu_view_smart_guides'),
                           label: s.menuSmartGuides,
                           tooltip: s.menuSmartGuidesTooltip,
                           checked: c.smartGuidesEnabled,
                           onPressed: c.toggleSmartGuides,
+                        ),
+                        item(
+                          key: const ValueKey('menu_view_add_guide_h'),
+                          label: s.menuAddGuideH,
+                          icon: Icons.horizontal_rule_rounded,
+                          onPressed: () => c.addRulerGuide(
+                            isHorizontal: true,
+                            coordHoopMm: 0.0,
+                          ),
+                        ),
+                        item(
+                          key: const ValueKey('menu_view_add_guide_v'),
+                          label: s.menuAddGuideV,
+                          icon: Icons.vertical_align_center_rounded,
+                          onPressed: () => c.addRulerGuide(
+                            isHorizontal: false,
+                            coordHoopMm: 0.0,
+                          ),
+                        ),
+                        item(
+                          key: const ValueKey('menu_view_lock_guides'),
+                          label: s.menuLockGuides,
+                          checked: c.guidesLocked,
+                          onPressed: c.toggleGuidesLocked,
+                        ),
+                        item(
+                          key: const ValueKey('menu_view_clear_guides'),
+                          label: s.menuClearGuides,
+                          icon: Icons.clear_all_rounded,
+                          onPressed: c.guides.isNotEmpty
+                              ? c.clearRulerGuides
+                              : null,
                         ),
                         sub(
                           key: const ValueKey('menu_view_grid_spacing'),
@@ -1016,6 +1123,43 @@ class DesktopMenuBar extends StatelessWidget {
                                       onRunPathfinder!(PathfinderOpKind.merge)
                                   : null,
                             ),
+                            item(
+                              key: const ValueKey('menu_pathfinder_crop'),
+                              label: s.pathfinderCrop,
+                              tooltip: s.pathfinderCropTooltip,
+                              icon: Icons.crop_rounded,
+                              onPressed: canBool && onRunPathfinder != null
+                                  ? () =>
+                                      onRunPathfinder!(PathfinderOpKind.crop)
+                                  : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_pathfinder_outline'),
+                              label: s.pathfinderOutline,
+                              tooltip: s.pathfinderOutlineTooltip,
+                              icon: Icons.border_style_rounded,
+                              onPressed: hasUnlocked && onRunPathfinder != null
+                                  ? () =>
+                                      onRunPathfinder!(PathfinderOpKind.outline)
+                                  : null,
+                            ),
+                            const Divider(height: 6),
+                            item(
+                              key: const ValueKey('menu_make_compound_path'),
+                              label: s.makeCompoundPath,
+                              icon: Icons.layers_rounded,
+                              onPressed: c.canMakeCompoundPath && !busy
+                                  ? c.makeCompoundPath
+                                  : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_release_compound_path'),
+                              label: s.releaseCompoundPath,
+                              icon: Icons.layers_clear_rounded,
+                              onPressed: c.canReleaseCompoundPath && !busy
+                                  ? c.releaseCompoundPath
+                                  : null,
+                            ),
                           ],
                         ),
                         item(
@@ -1160,6 +1304,47 @@ class DesktopMenuBar extends StatelessWidget {
                           checked: showPropertiesPanel,
                           onPressed: onTogglePropertiesPanel,
                         ),
+                        if (onToggleFloatSequence != null)
+                          item(
+                            key: const ValueKey('menu_window_float_sequence'),
+                            label: s.menuFloatSequence,
+                            checked: floatingSequence,
+                            onPressed: onToggleFloatSequence,
+                          ),
+                        if (onToggleFloatProperties != null)
+                          item(
+                            key: const ValueKey('menu_window_float_properties'),
+                            label: s.menuFloatProperties,
+                            checked: floatingProperties,
+                            onPressed: onToggleFloatProperties,
+                          ),
+                        if (workspacePresets.isNotEmpty) ...[
+                          const Divider(height: 6),
+                          sub(
+                            key: const ValueKey('menu_window_presets'),
+                            label: s.menuWorkspacePresets,
+                            icon: Icons.workspaces_outlined,
+                            children: [
+                              for (final p in workspacePresets)
+                                item(
+                                  key: ValueKey('menu_ws_preset_${p.id}'),
+                                  label: s.workspacePresetLabel(p.id, p.name),
+                                  onPressed: onApplyWorkspacePreset == null
+                                      ? null
+                                      : () => onApplyWorkspacePreset!(p),
+                                ),
+                              if (onSaveWorkspacePreset != null) ...[
+                                const Divider(height: 6),
+                                item(
+                                  key: const ValueKey('menu_ws_save_preset'),
+                                  label: s.menuSaveWorkspacePreset,
+                                  icon: Icons.save_outlined,
+                                  onPressed: onSaveWorkspacePreset,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ],
                         const Divider(height: 6),
                         item(
                           key: const ValueKey('menu_window_reset_layout'),

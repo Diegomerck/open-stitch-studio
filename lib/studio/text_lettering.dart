@@ -17,6 +17,11 @@ class StudioTextMeta {
     this.arcRadiusMm = 40.0,
     this.originX = 0.0,
     this.originY = 0.0,
+    this.pathObjectId,
+    this.pathStartOffsetMm = 0.0,
+    this.flipPathSide = false,
+    this.customFontName,
+    this.customFontPath,
   });
 
   final String text;
@@ -28,6 +33,13 @@ class StudioTextMeta {
   final double arcRadiusMm;
   final double originX;
   final double originY;
+  final String? pathObjectId;
+  final double pathStartOffsetMm;
+  final bool flipPathSide;
+  final String? customFontName;
+  final String? customFontPath;
+
+  static const Object _unsetMeta = Object();
 
   StudioTextMeta copyWith({
     String? text,
@@ -39,6 +51,11 @@ class StudioTextMeta {
     double? arcRadiusMm,
     double? originX,
     double? originY,
+    Object? pathObjectId = _unsetMeta,
+    double? pathStartOffsetMm,
+    bool? flipPathSide,
+    Object? customFontName = _unsetMeta,
+    Object? customFontPath = _unsetMeta,
   }) {
     return StudioTextMeta(
       text: text ?? this.text,
@@ -51,6 +68,18 @@ class StudioTextMeta {
       arcRadiusMm: (arcRadiusMm ?? this.arcRadiusMm).clamp(10.0, 200.0),
       originX: originX ?? this.originX,
       originY: originY ?? this.originY,
+      pathObjectId: identical(pathObjectId, _unsetMeta)
+          ? this.pathObjectId
+          : pathObjectId as String?,
+      pathStartOffsetMm:
+          (pathStartOffsetMm ?? this.pathStartOffsetMm).clamp(0.0, 400.0),
+      flipPathSide: flipPathSide ?? this.flipPathSide,
+      customFontName: identical(customFontName, _unsetMeta)
+          ? this.customFontName
+          : customFontName as String?,
+      customFontPath: identical(customFontPath, _unsetMeta)
+          ? this.customFontPath
+          : customFontPath as String?,
     );
   }
 
@@ -80,6 +109,12 @@ class StudioTextMeta {
         'arcRadiusMm': arcRadiusMm,
         'originX': originX,
         'originY': originY,
+        if (pathObjectId != null) 'pathObjectId': pathObjectId,
+        if (pathStartOffsetMm.abs() > 1e-4)
+          'pathStartOffsetMm': pathStartOffsetMm,
+        if (flipPathSide) 'flipPathSide': flipPathSide,
+        if (customFontName != null) 'customFontName': customFontName,
+        if (customFontPath != null) 'customFontPath': customFontPath,
       };
 
   factory StudioTextMeta.fromJson(Map<String, dynamic> json) {
@@ -115,6 +150,18 @@ class StudioTextMeta {
       arcRadiusMm: readNum(json['arcRadiusMm'], 40.0).clamp(10.0, 200.0),
       originX: readNum(json['originX'], 0.0),
       originY: readNum(json['originY'], 0.0),
+      pathObjectId: json['pathObjectId'] is String
+          ? json['pathObjectId'] as String
+          : null,
+      pathStartOffsetMm: readNum(json['pathStartOffsetMm'], 0.0).clamp(0.0, 400.0),
+      flipPathSide:
+          json['flipPathSide'] is bool ? json['flipPathSide'] as bool : false,
+      customFontName: json['customFontName'] is String
+          ? json['customFontName'] as String
+          : null,
+      customFontPath: json['customFontPath'] is String
+          ? json['customFontPath'] as String
+          : null,
     );
   }
 
@@ -243,4 +290,84 @@ List<Polygon2D> generateFallbackTextPolygons({
     }
   }
   return out;
+}
+
+/// Warps straight glyph [polygons] (laid out around `y = 0` baseline) along
+/// an arbitrary [pathPoints] polyline using cumulative arc-length sampling and
+/// local tangent/normal frames. Preserves interior counter holes.
+List<Polygon2D> warpPolygonsOntoPath(
+  List<Polygon2D> polygons,
+  List<Point2D> pathPoints, {
+  double startOffsetMm = 0.0,
+  bool flipSide = false,
+  double originX = 0.0,
+  double originY = 0.0,
+}) {
+  if (polygons.isEmpty || pathPoints.length < 2) return polygons;
+
+  final cumLen = <double>[0.0];
+  for (var i = 1; i < pathPoints.length; i++) {
+    final dx = pathPoints[i].x - pathPoints[i - 1].x;
+    final dy = pathPoints[i].y - pathPoints[i - 1].y;
+    cumLen.add(cumLen.last + math.sqrt(dx * dx + dy * dy));
+  }
+  final totalLen = cumLen.last;
+  if (totalLen <= 1e-4) return polygons;
+
+  var minGx = double.infinity;
+  for (final poly in polygons) {
+    for (final p in poly.outer) {
+      if (p.x - originX < minGx) minGx = p.x - originX;
+    }
+  }
+  if (!minGx.isFinite) minGx = 0.0;
+
+  (Point2D pos, double tx, double ty) sampleAt(double s) {
+    final clamped = s.clamp(0.0, totalLen);
+    var seg = 0;
+    while (seg < cumLen.length - 2 && cumLen[seg + 1] < clamped) {
+      seg++;
+    }
+    final a = pathPoints[seg];
+    final b = pathPoints[seg + 1];
+    final segLen = math.max(1e-6, cumLen[seg + 1] - cumLen[seg]);
+    final frac = ((clamped - cumLen[seg]) / segLen).clamp(0.0, 1.0);
+    final tx = (b.x - a.x) / segLen;
+    final ty = (b.y - a.y) / segLen;
+    return (
+      Point2D(x: a.x + (b.x - a.x) * frac, y: a.y + (b.y - a.y) * frac),
+      tx,
+      ty,
+    );
+  }
+
+  Point2D mapPt(Point2D p) {
+    final localX = (p.x - originX) - minGx;
+    final localY = p.y - originY;
+    final s = startOffsetMm + localX;
+    final (pos, tx, ty) = sampleAt(s);
+    final nx = flipSide ? ty : -ty;
+    final ny = flipSide ? -tx : tx;
+    final yOffset = flipSide ? -localY : localY;
+    return Point2D(
+      x: pos.x + nx * yOffset,
+      y: pos.y + ny * yOffset,
+    );
+  }
+
+  return polygons
+      .map(
+        (poly) => Polygon2D(
+          outer: poly.outer.map(mapPt).toList(growable: false),
+          holes: poly.holes
+              .map(
+                (h) => Ring2D(
+                  points: h.points.map(mapPt).toList(growable: false),
+                ),
+              )
+              .toList(growable: false),
+          areaMm2: poly.areaMm2,
+        ),
+      )
+      .toList(growable: false);
 }

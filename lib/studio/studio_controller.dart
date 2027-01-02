@@ -17,11 +17,15 @@ import '../src/rust/model/stitch_plan.dart';
 import '../src/rust/trace/vtracer_engine.dart';
 import 'bezier_path.dart';
 import 'fabric_presets.dart';
+import 'png_exporter.dart';
 import 'recent_projects.dart';
 import 'snap_engine.dart';
 import 'studio_engine.dart';
 import 'studio_models.dart';
+import 'svg_appearance_exporter.dart';
+import 'swatch_library.dart';
 import 'text_lettering.dart';
+import 'ttf_outline_parser.dart';
 
 class _StudioSnapshot {
   const _StudioSnapshot({
@@ -42,6 +46,11 @@ class _StudioSnapshot {
     required this.activeFabricPresetId,
     required this.colorways,
     required this.activeColorwayId,
+    required this.documentSwatches,
+    required this.layers,
+    required this.artboards,
+    required this.activeArtboardId,
+    required this.guides,
   });
 
   final List<StudioItem> items;
@@ -61,6 +70,11 @@ class _StudioSnapshot {
   final FabricPresetId? activeFabricPresetId;
   final List<StudioColorway> colorways;
   final String? activeColorwayId;
+  final List<DocumentSwatch> documentSwatches;
+  final List<StudioLayer> layers;
+  final List<StudioArtboard> artboards;
+  final String? activeArtboardId;
+  final List<RulerGuide> guides;
 }
 
 /// Central state controller for the docked Wilcom/Inkscape-style Studio.
@@ -148,6 +162,11 @@ class StudioController extends ChangeNotifier {
   double _pencilSmoothMm = 0.35;
   double _pathEraserRadiusMm = 2.0;
   double _rectCornerRadiusMm = 0.0;
+  double _arcSweepDeg = 270.0;
+  bool _arcClosedPie = false;
+  double _spiralTurns = 3.0;
+  final Map<String, TtfFontParser> _customFonts = {};
+  bool _segmentUndoPushed = false;
 
   // Phase 9 (v0.9.0): Thread brand charts, Fabric presets & Colorways
   ThreadBrand _activeThreadBrand = ThreadBrand.brother;
@@ -155,6 +174,22 @@ class StudioController extends ChangeNotifier {
   List<StudioColorway> _colorways = const [];
   String? _activeColorwayId;
   int _colorwayCounter = 0;
+  List<DocumentSwatch> _documentSwatches = const [];
+  int _swatchCounter = 0;
+  int _appearanceCounter = 0;
+  List<StudioLayer> _layers = const [];
+  int _layerCounter = 0;
+  String? _isolatedGroupId;
+  String? _isolatedLayerId;
+  List<StudioArtboard> _artboards = const [];
+  String? _activeArtboardId;
+  int _artboardCounter = 0;
+  List<RulerGuide> _guides = const [];
+  bool _guidesLocked = false;
+  int _guideCounter = 0;
+  bool _snapToSegments = false;
+  bool _wireframeMode = false;
+  bool _showNavigatorMinimap = false;
   bool _angleUndoPushed = false;
 
   // Live node-edit drag & selection state (`N`).
@@ -234,7 +269,7 @@ class StudioController extends ChangeNotifier {
       _transformedActiveObjects;
 
   List<StudioObject> get visibleTransformedObjects => _items
-      .where((i) => !i.excluded && i.visible)
+      .where(isItemEffectivelyVisible)
       .map((i) {
         final idx = _transformedActiveObjects.indexWhere((o) => o.id == i.id);
         return idx >= 0 ? _transformedActiveObjects[idx] : i.baseObject;
@@ -291,6 +326,39 @@ class StudioController extends ChangeNotifier {
   FabricPresetId? get activeFabricPresetId => _activeFabricPresetId;
   List<StudioColorway> get colorways => List.unmodifiable(_colorways);
   String? get activeColorwayId => _activeColorwayId;
+  List<DocumentSwatch> get documentSwatches =>
+      List.unmodifiable(_documentSwatches);
+  List<StudioLayer> get layers => List.unmodifiable(_layers);
+  String? get isolatedGroupId => _isolatedGroupId;
+  String? get isolatedLayerId => _isolatedLayerId;
+  bool get isInIsolationMode =>
+      _isolatedGroupId != null || _isolatedLayerId != null;
+  String? get isolationLabel {
+    if (_isolatedGroupId != null) return _isolatedGroupId;
+    if (_isolatedLayerId != null) {
+      for (final l in _layers) {
+        if (l.id == _isolatedLayerId) return l.name;
+      }
+      return _isolatedLayerId;
+    }
+    return null;
+  }
+
+  List<StudioArtboard> get artboards => List.unmodifiable(_artboards);
+  String? get activeArtboardId => _activeArtboardId;
+  StudioArtboard? get activeArtboard {
+    if (_activeArtboardId == null) return null;
+    for (final ab in _artboards) {
+      if (ab.id == _activeArtboardId) return ab;
+    }
+    return _artboards.isEmpty ? null : _artboards.first;
+  }
+
+  List<RulerGuide> get guides => List.unmodifiable(_guides);
+  bool get guidesLocked => _guidesLocked;
+  bool get snapToSegments => _snapToSegments;
+  bool get wireframeMode => _wireframeMode;
+  bool get showNavigatorMinimap => _showNavigatorMinimap;
   Set<String> get selectedObjectIds => Set.unmodifiable(_selectedObjectIds);
   Set<String> get lockedObjectIds => _items
       .where((i) => !i.excluded && i.locked)
@@ -308,7 +376,9 @@ class StudioController extends ChangeNotifier {
       _activeTool == StudioTool.drawRect ||
       _activeTool == StudioTool.drawEllipse ||
       _activeTool == StudioTool.drawPolygon ||
-      _activeTool == StudioTool.drawLine;
+      _activeTool == StudioTool.drawLine ||
+      _activeTool == StudioTool.drawArc ||
+      _activeTool == StudioTool.drawSpiral;
 
   bool get isBezierTool => _activeTool == StudioTool.drawBezier;
 
@@ -370,6 +440,357 @@ class StudioController extends ChangeNotifier {
   double get pencilSmoothMm => _pencilSmoothMm;
   double get pathEraserRadiusMm => _pathEraserRadiusMm;
   double get rectCornerRadiusMm => _rectCornerRadiusMm;
+  double get arcSweepDeg => _arcSweepDeg;
+  bool get arcClosedPie => _arcClosedPie;
+  double get spiralTurns => _spiralTurns;
+  List<String> get loadedCustomFontNames =>
+      List.unmodifiable(_customFonts.keys.toList()..sort());
+
+  void setArcSweepDeg(double deg) {
+    final next = deg.clamp(15.0, 355.0);
+    if ((_arcSweepDeg - next).abs() < 1e-3) return;
+    _arcSweepDeg = next;
+    _safeNotify();
+  }
+
+  void setArcClosedPie(bool closed) {
+    if (_arcClosedPie == closed) return;
+    _arcClosedPie = closed;
+    _safeNotify();
+  }
+
+  void setSpiralTurns(double turns) {
+    final next = turns.clamp(1.0, 10.0);
+    if ((_spiralTurns - next).abs() < 1e-3) return;
+    _spiralTurns = next;
+    _safeNotify();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Group 3 — Direct Segment Drag, Arc/Spiral, Text-on-Path, TTF Fonts &
+  // Compound Paths
+  // ---------------------------------------------------------------------------
+
+  void beginSegmentDrag() {
+    _segmentUndoPushed = false;
+  }
+
+  void dragBezierSegment(
+    String objectId, {
+    required int segmentIndex,
+    required double t,
+    required double dxDesignMm,
+    required double dyDesignMm,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final bp = _items[idx].bezierPath;
+    if (bp == null) return;
+    if (!_segmentUndoPushed) {
+      _pushUndo();
+      _segmentUndoPushed = true;
+    }
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final rad = -_rotationDeg * math.pi / 180.0;
+    final cosA = math.cos(rad);
+    final sinA = math.sin(rad);
+    final dxBase = (dxDesignMm * cosA - dyDesignMm * sinA) / (sx.abs() < 1e-6 ? 1.0 : sx);
+    final dyBase = (dxDesignMm * sinA + dyDesignMm * cosA) / (sy.abs() < 1e-6 ? 1.0 : sy);
+
+    final nextBp = dragBezierCurveSegment(
+      bp,
+      segmentIndex: segmentIndex,
+      t: t,
+      dx: dxBase,
+      dy: dyBase,
+    );
+    final flat = flattenBezierPath(nextBp);
+    final poly = Polygon2D(
+      outer: flat,
+      holes: const [],
+      areaMm2: nextBp.closed ? computeRingAreaMm2(flat) : -1.0,
+    );
+    final nextItems = List<StudioItem>.from(_items);
+    nextItems[idx] = nextItems[idx].copyWith(
+      baseObject: copyStudioObject(
+        nextItems[idx].baseObject,
+        polygons: [poly],
+        satinRails: null,
+      ),
+      bezierPath: nextBp,
+    );
+    _items = nextItems;
+    _rebuildTransformedObjects();
+    _safeNotify();
+  }
+
+  void endSegmentDrag() {
+    if (!_segmentUndoPushed) return;
+    _segmentUndoPushed = false;
+    _scheduleRegenerate(immediate: true);
+  }
+
+  Point2D _designToBase(Point2D p) {
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    return inverseTransformPoint(
+      p,
+      centerX: _baseCenterX,
+      centerY: _baseCenterY,
+      scaleX: sx,
+      scaleY: sy,
+      rotationDeg: _rotationDeg,
+    );
+  }
+
+  Future<String?> commitArcPrimitive(
+    double x0DesignMm,
+    double y0DesignMm,
+    double x1DesignMm,
+    double y1DesignMm,
+  ) async {
+    final p0 = _designToBase(Point2D(x: x0DesignMm, y: y0DesignMm));
+    final p1 = _designToBase(Point2D(x: x1DesignMm, y: y1DesignMm));
+    final pts = buildArcPolyline(
+      p0.x,
+      p0.y,
+      p1.x,
+      p1.y,
+      sweepAngleDeg: _arcSweepDeg,
+      closedPie: _arcClosedPie,
+    );
+    if (pts.length < 2) return null;
+    final poly = Polygon2D(
+      outer: pts,
+      holes: const [],
+      areaMm2: _arcClosedPie ? computeRingAreaMm2(pts) : -1.0,
+    );
+    final color = activeDrawColor;
+    final id = 'manual_${++_manualIdCounter}';
+    final defaults = copyStitchParams(
+      defaultStitchParams(),
+      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+    );
+    final obj = StudioObject(
+      id: id,
+      brotherIndex: color.index,
+      brotherName: color.name,
+      colorR: color.r,
+      colorG: color.g,
+      colorB: color.b,
+      visible: true,
+      isDarkOutline: false,
+      stitchType:
+          _arcClosedPie ? StitchType.tatamiFill : StitchType.runningStitch,
+      polygons: [poly],
+      params: defaults,
+      hasFill: _arcClosedPie,
+      strokeColorIndex: color.index,
+      strokeWidthMm: 0.6,
+    );
+    _pushUndo();
+    _items = [
+      ..._items,
+      StudioItem(
+        baseObject: obj,
+        hasFill: _arcClosedPie,
+        strokeColorIndex: color.index,
+        strokeWidthMm: 0.6,
+      ),
+    ];
+    _selectedObjectIds = {id};
+    _rebuildTransformedObjects();
+    _safeNotify();
+    await regenerateStitches(immediate: true);
+    return id;
+  }
+
+  Future<String?> commitSpiralPrimitive(
+    double x0DesignMm,
+    double y0DesignMm,
+    double x1DesignMm,
+    double y1DesignMm,
+  ) async {
+    final p0 = _designToBase(Point2D(x: x0DesignMm, y: y0DesignMm));
+    final p1 = _designToBase(Point2D(x: x1DesignMm, y: y1DesignMm));
+    final pts = buildSpiralPolyline(
+      p0.x,
+      p0.y,
+      p1.x,
+      p1.y,
+      turns: _spiralTurns,
+    );
+    if (pts.length < 2) return null;
+    final poly = Polygon2D(
+      outer: pts,
+      holes: const [],
+      areaMm2: -1.0,
+    );
+    final color = activeDrawColor;
+    final id = 'manual_${++_manualIdCounter}';
+    final defaults = copyStitchParams(
+      defaultStitchParams(),
+      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+    );
+    final obj = StudioObject(
+      id: id,
+      brotherIndex: color.index,
+      brotherName: color.name,
+      colorR: color.r,
+      colorG: color.g,
+      colorB: color.b,
+      visible: true,
+      isDarkOutline: false,
+      stitchType: StitchType.runningStitch,
+      polygons: [poly],
+      params: defaults,
+      hasFill: false,
+      strokeColorIndex: color.index,
+      strokeWidthMm: 0.6,
+    );
+    _pushUndo();
+    _items = [
+      ..._items,
+      StudioItem(
+        baseObject: obj,
+        hasFill: false,
+        strokeColorIndex: color.index,
+        strokeWidthMm: 0.6,
+      ),
+    ];
+    _selectedObjectIds = {id};
+    _rebuildTransformedObjects();
+    _safeNotify();
+    await regenerateStitches(immediate: true);
+    return id;
+  }
+
+  /// Parses and registers a TrueType `.TTF` font in memory for text objects.
+  bool loadCustomFontBytes(
+    Uint8List bytes,
+    String fontName, {
+    String? path,
+  }) {
+    final parser = TtfFontParser.parse(bytes);
+    if (parser == null) return false;
+    final key = fontName.trim().isEmpty ? 'CustomFont' : fontName.trim();
+    _customFonts[key] = parser;
+    _safeNotify();
+    return true;
+  }
+
+  Future<bool> attachTextToPath(String textItemId, String pathObjectId) async {
+    final idx = _items.indexWhere((i) => i.id == textItemId && !i.excluded);
+    if (idx < 0) return false;
+    final meta = _items[idx].textMeta;
+    if (meta == null) return false;
+    if (!_items.any((i) => i.id == pathObjectId && !i.excluded)) return false;
+    return updateObjectTextMeta(
+      textItemId,
+      meta.copyWith(pathObjectId: pathObjectId),
+    );
+  }
+
+  Future<bool> detachTextFromPath(String textItemId) async {
+    final idx = _items.indexWhere((i) => i.id == textItemId && !i.excluded);
+    if (idx < 0) return false;
+    final meta = _items[idx].textMeta;
+    if (meta == null) return false;
+    return updateObjectTextMeta(
+      textItemId,
+      meta.copyWith(pathObjectId: null),
+    );
+  }
+
+  bool get canMakeCompoundPath =>
+      selectedItems
+          .where((i) => !i.locked && i.baseObject.polygons.isNotEmpty)
+          .length >=
+      2;
+
+  bool get canReleaseCompoundPath => selectedItems.any(
+        (i) => !i.locked && i.baseObject.polygons.length >= 2,
+      );
+
+  /// Combines 2+ selected objects into one multi-polygon compound path object.
+  Future<bool> makeCompoundPath() async {
+    final targets = selectedItems
+        .where((i) => !i.locked && i.baseObject.polygons.isNotEmpty)
+        .toList(growable: false);
+    if (targets.length < 2) return false;
+    _pushUndo();
+    final combinedPolys = <Polygon2D>[
+      for (final t in targets) ...t.baseObject.polygons,
+    ];
+    final first = targets.first;
+    final targetIds = targets.map((t) => t.id).toSet();
+    final merged = first.copyWith(
+      baseObject: copyStudioObject(
+        first.baseObject,
+        polygons: combinedPolys,
+        satinRails: null,
+      ),
+      bezierPath: null,
+      rectMeta: null,
+      textMeta: null,
+    );
+    _items = [
+      for (final i in _items)
+        if (i.id == first.id)
+          merged
+        else if (!targetIds.contains(i.id))
+          i,
+    ];
+    _selectedObjectIds = {first.id};
+    _rebuildTransformedObjects();
+    _safeNotify();
+    await regenerateStitches(immediate: true);
+    return true;
+  }
+
+  /// Splits multi-polygon compound path objects back into independent items.
+  Future<int> releaseCompoundPath() async {
+    final targets = selectedItems
+        .where((i) => !i.locked && i.baseObject.polygons.length >= 2)
+        .toList(growable: false);
+    if (targets.isEmpty) return 0;
+    _pushUndo();
+    final nextItems = <StudioItem>[];
+    final newSelection = <String>{};
+    var count = 0;
+    for (final item in _items) {
+      if (targets.any((t) => t.id == item.id)) {
+        for (var pi = 0; pi < item.baseObject.polygons.length; pi++) {
+          final poly = item.baseObject.polygons[pi];
+          final nid = pi == 0 ? item.id : 'manual_${++_manualIdCounter}';
+          nextItems.add(
+            item.copyWith(
+              baseObject: copyStudioObject(
+                item.baseObject,
+                id: nid,
+                polygons: [poly],
+                satinRails: null,
+              ),
+              bezierPath: null,
+              rectMeta: null,
+              textMeta: null,
+            ),
+          );
+          newSelection.add(nid);
+          count++;
+        }
+      } else {
+        nextItems.add(item);
+      }
+    }
+    _items = nextItems;
+    _selectedObjectIds = newSelection;
+    _rebuildTransformedObjects();
+    _safeNotify();
+    await regenerateStitches(immediate: true);
+    return count;
+  }
 
   void setRectCornerRadiusMm(double mm) {
     final next = mm.clamp(0.0, 50.0);
@@ -588,6 +1009,11 @@ class StudioController extends ChangeNotifier {
         activeFabricPresetId: _activeFabricPresetId,
         colorways: List<StudioColorway>.from(_colorways),
         activeColorwayId: _activeColorwayId,
+        documentSwatches: List<DocumentSwatch>.from(_documentSwatches),
+        layers: List<StudioLayer>.from(_layers),
+        artboards: List<StudioArtboard>.from(_artboards),
+        activeArtboardId: _activeArtboardId,
+        guides: List<RulerGuide>.from(_guides),
       );
 
   void _pushUndo() {
@@ -618,6 +1044,11 @@ class StudioController extends ChangeNotifier {
     _activeFabricPresetId = snap.activeFabricPresetId;
     _colorways = List<StudioColorway>.from(snap.colorways);
     _activeColorwayId = snap.activeColorwayId;
+    _documentSwatches = List<DocumentSwatch>.from(snap.documentSwatches);
+    _layers = List<StudioLayer>.from(snap.layers);
+    _artboards = List<StudioArtboard>.from(snap.artboards);
+    _activeArtboardId = snap.activeArtboardId;
+    _guides = List<RulerGuide>.from(snap.guides);
     _rebuildTransformedObjects();
   }
 
@@ -792,6 +1223,13 @@ class StudioController extends ChangeNotifier {
     _activeFabricPresetId = null;
     _colorways = const [];
     _activeColorwayId = null;
+    _documentSwatches = const [];
+    _layers = const [];
+    _artboards = const [];
+    _activeArtboardId = null;
+    _guides = const [];
+    _isolatedGroupId = null;
+    _isolatedLayerId = null;
     _angleUndoPushed = false;
     _selectedObjectIds = const {};
     _selectedNodeHandle = null;
@@ -5268,17 +5706,60 @@ class StudioController extends ChangeNotifier {
     if (nextMeta.text.trim().isEmpty) return false;
 
     try {
-      final polys = await engine.generateTextPolygons(
-        text: nextMeta.text,
-        fontStyle: nextMeta.fontStyle,
-        fontSizeMm: nextMeta.fontSizeMm,
-        letterSpacingMm: nextMeta.letterSpacingMm,
-        alignment: nextMeta.alignment,
-        arcAngleDeg: nextMeta.arcAngleDeg,
-        arcRadiusMm: nextMeta.arcRadiusMm,
-        originX: nextMeta.originX,
-        originY: nextMeta.originY,
-      );
+      List<Polygon2D> polys;
+      final customParser = nextMeta.customFontName != null
+          ? _customFonts[nextMeta.customFontName!]
+          : null;
+      if (customParser != null) {
+        polys = customParser.layoutTextPolygons(
+          text: nextMeta.text,
+          fontSizeMm: nextMeta.fontSizeMm,
+          letterSpacingMm: nextMeta.letterSpacingMm,
+          alignment: nextMeta.alignment,
+          originX: nextMeta.originX,
+          originY: nextMeta.originY,
+        );
+      } else {
+        polys = await engine.generateTextPolygons(
+          text: nextMeta.text,
+          fontStyle: nextMeta.fontStyle,
+          fontSizeMm: nextMeta.fontSizeMm,
+          letterSpacingMm: nextMeta.letterSpacingMm,
+          alignment: nextMeta.alignment,
+          arcAngleDeg: nextMeta.pathObjectId == null ? nextMeta.arcAngleDeg : 0.0,
+          arcRadiusMm: nextMeta.arcRadiusMm,
+          originX: nextMeta.originX,
+          originY: nextMeta.originY,
+        );
+      }
+
+      if (nextMeta.pathObjectId != null && polys.isNotEmpty) {
+        StudioItem? pathItem;
+        for (final it in _items) {
+          if (it.id == nextMeta.pathObjectId && !it.excluded) {
+            pathItem = it;
+            break;
+          }
+        }
+        if (pathItem != null) {
+          final pathPts = pathItem.bezierPath != null
+              ? flattenBezierPath(pathItem.bezierPath!)
+              : (pathItem.baseObject.polygons.isNotEmpty
+                  ? pathItem.baseObject.polygons.first.outer
+                  : const <Point2D>[]);
+          if (pathPts.length >= 2) {
+            polys = warpPolygonsOntoPath(
+              polys,
+              pathPts,
+              startOffsetMm: nextMeta.pathStartOffsetMm,
+              flipSide: nextMeta.flipPathSide,
+              originX: nextMeta.originX,
+              originY: nextMeta.originY,
+            );
+          }
+        }
+      }
+
       if (_disposed || polys.isEmpty) return false;
 
       final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
@@ -6268,12 +6749,1074 @@ class StudioController extends ChangeNotifier {
     );
   }
 
+  Future<Uint8List> exportVp3Bytes() async {
+    final plan = _stitchPlan;
+    if (plan == null || plan.totalStitches == 0) {
+      throw StateError('No stitches generated to export.');
+    }
+    return engine.exportVp3(
+      plan: plan,
+      label: _designLabel,
+      offsetXMm: _offsetXMm,
+      offsetYMm: _offsetYMm,
+    );
+  }
+
+  Future<Uint8List> exportXxxBytes() async {
+    final plan = _stitchPlan;
+    if (plan == null || plan.totalStitches == 0) {
+      throw StateError('No stitches generated to export.');
+    }
+    return engine.exportXxx(
+      plan: plan,
+      label: _designLabel,
+      offsetXMm: _offsetXMm,
+      offsetYMm: _offsetYMm,
+    );
+  }
+
+  Future<Uint8List> exportHusBytes() async {
+    final plan = _stitchPlan;
+    if (plan == null || plan.totalStitches == 0) {
+      throw StateError('No stitches generated to export.');
+    }
+    return engine.exportHus(
+      plan: plan,
+      label: _designLabel,
+      offsetXMm: _offsetXMm,
+      offsetYMm: _offsetYMm,
+    );
+  }
+
+  Future<Uint8List> exportPngBytes({
+    double scale = 2.0,
+    bool transparentBackground = true,
+    bool renderStitches = false,
+  }) {
+    return exportDesignToPngBytes(
+      items: _items,
+      transformedObjects: visibleTransformedObjects,
+      stitchPlan: _stitchPlan,
+      scale: scale,
+      transparentBackground: transparentBackground,
+      renderStitches: renderStitches,
+    );
+  }
+
   Future<String> exportSvgText() async {
     final objs = visibleTransformedObjects;
     if (objs.isEmpty) {
       throw StateError('No visible vector objects to export as SVG.');
     }
+    if (hasAdvancedSvgAppearance(_items)) {
+      return exportAppearanceAwareSvg(
+        items: _items,
+        transformedObjects: objs,
+        label: _designLabel,
+      );
+    }
     return engine.exportSvg(objects: objs, label: _designLabel);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Group 1 — Appearance & Color Parity (Stroke Style, Stack, Gradients,
+  // Opacity/Blend Modes, Linked Document Swatches + .GPL/.ASE)
+  // ---------------------------------------------------------------------------
+
+  void updateObjectStrokeStyle(
+    String objectId, {
+    VectorStrokeCap? strokeCap,
+    VectorStrokeJoin? strokeJoin,
+    VectorStrokeAlign? strokeAlign,
+    List<double>? strokeDashPattern,
+    bool recordUndo = true,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    if (recordUndo) _pushUndo();
+    final next = List<StudioItem>.from(_items);
+    next[idx] = next[idx].copyWith(
+      strokeCap: strokeCap,
+      strokeJoin: strokeJoin,
+      strokeAlign: strokeAlign,
+      strokeDashPattern: strokeDashPattern,
+    );
+    _items = next;
+    _safeNotify();
+  }
+
+  void batchUpdateSelectedStrokeStyle({
+    VectorStrokeCap? strokeCap,
+    VectorStrokeJoin? strokeJoin,
+    VectorStrokeAlign? strokeAlign,
+    List<double>? strokeDashPattern,
+    bool recordUndo = true,
+  }) {
+    final targetIds = selectedItems
+        .where((i) => !i.locked)
+        .map((i) => i.id)
+        .toSet();
+    if (targetIds.isEmpty) return;
+    if (recordUndo) _pushUndo();
+    _items = _items
+        .map(
+          (item) => targetIds.contains(item.id)
+              ? item.copyWith(
+                  strokeCap: strokeCap,
+                  strokeJoin: strokeJoin,
+                  strokeAlign: strokeAlign,
+                  strokeDashPattern: strokeDashPattern,
+                )
+              : item,
+        )
+        .toList();
+    _safeNotify();
+  }
+
+  void updateObjectOpacity(
+    String objectId,
+    double opacity, {
+    bool recordUndo = true,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final clamped = opacity.clamp(0.0, 1.0);
+    if ((_items[idx].opacity - clamped).abs() < 1e-4) return;
+    if (recordUndo) _pushUndo();
+    final next = List<StudioItem>.from(_items);
+    next[idx] = next[idx].copyWith(opacity: clamped);
+    _items = next;
+    _safeNotify();
+  }
+
+  void batchUpdateSelectedOpacity(double opacity, {bool recordUndo = true}) {
+    final targetIds = selectedItems
+        .where((i) => !i.locked)
+        .map((i) => i.id)
+        .toSet();
+    if (targetIds.isEmpty) return;
+    final clamped = opacity.clamp(0.0, 1.0);
+    if (recordUndo) _pushUndo();
+    _items = _items
+        .map(
+          (item) => targetIds.contains(item.id)
+              ? item.copyWith(opacity: clamped)
+              : item,
+        )
+        .toList();
+    _safeNotify();
+  }
+
+  void updateObjectBlendMode(
+    String objectId,
+    VectorBlendMode mode, {
+    bool recordUndo = true,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked || _items[idx].blendMode == mode) return;
+    if (recordUndo) _pushUndo();
+    final next = List<StudioItem>.from(_items);
+    next[idx] = next[idx].copyWith(blendMode: mode);
+    _items = next;
+    _safeNotify();
+  }
+
+  void batchUpdateSelectedBlendMode(
+    VectorBlendMode mode, {
+    bool recordUndo = true,
+  }) {
+    final targetIds = selectedItems
+        .where((i) => !i.locked)
+        .map((i) => i.id)
+        .toSet();
+    if (targetIds.isEmpty) return;
+    if (recordUndo) _pushUndo();
+    _items = _items
+        .map(
+          (item) => targetIds.contains(item.id)
+              ? item.copyWith(blendMode: mode)
+              : item,
+        )
+        .toList();
+    _safeNotify();
+  }
+
+  List<AppearanceStackEntry> _ensureSeededAppearanceStack(StudioItem item) {
+    if (item.appearanceStack.isNotEmpty) {
+      return List<AppearanceStackEntry>.from(item.appearanceStack);
+    }
+    final seeded = <AppearanceStackEntry>[];
+    if (item.hasFill) {
+      seeded.add(
+        AppearanceStackEntry(
+          id: 'ap_${++_appearanceCounter}',
+          kind: AppearanceEntryKind.fill,
+          colorArgb: item.argb,
+          brotherIndex: item.brotherIndex,
+          gradient: item.fillGradient,
+          linkedSwatchId: item.linkedSwatchId,
+        ),
+      );
+    }
+    if (item.hasStroke) {
+      final sc = BrotherPalette.byIndex(item.strokeColorIndex!);
+      seeded.add(
+        AppearanceStackEntry(
+          id: 'ap_${++_appearanceCounter}',
+          kind: AppearanceEntryKind.stroke,
+          colorArgb: sc.argb,
+          brotherIndex: sc.index,
+          strokeWidthMm: item.strokeWidthMm,
+          strokeCap: item.strokeCap,
+          strokeJoin: item.strokeJoin,
+          strokeAlign: item.strokeAlign,
+          dashPattern: item.strokeDashPattern,
+        ),
+      );
+    }
+    return seeded;
+  }
+
+  void addAppearanceEntry(
+    String objectId,
+    AppearanceEntryKind kind, {
+    int? colorArgb,
+    int? brotherIndex,
+    double strokeWidthMm = 0.8,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    _pushUndo();
+    final item = _items[idx];
+    final stack = _ensureSeededAppearanceStack(item);
+    final bi = (brotherIndex ??
+            (kind == AppearanceEntryKind.stroke ? 20 : item.brotherIndex))
+        .clamp(1, 64);
+    final argb = colorArgb ?? BrotherPalette.byIndex(bi).argb;
+    stack.add(
+      AppearanceStackEntry(
+        id: 'ap_${++_appearanceCounter}',
+        kind: kind,
+        colorArgb: argb,
+        brotherIndex: bi,
+        strokeWidthMm: strokeWidthMm.clamp(0.1, 20.0),
+        strokeCap: item.strokeCap,
+        strokeJoin: item.strokeJoin,
+        strokeAlign: item.strokeAlign,
+      ),
+    );
+    final next = List<StudioItem>.from(_items);
+    next[idx] = item.copyWith(appearanceStack: stack);
+    _items = next;
+    _safeNotify();
+  }
+
+  void removeAppearanceEntry(String objectId, String entryId) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final item = _items[idx];
+    final stack = item.appearanceStack.where((e) => e.id != entryId).toList();
+    if (stack.length == item.appearanceStack.length) return;
+    _pushUndo();
+    final next = List<StudioItem>.from(_items);
+    next[idx] = item.copyWith(appearanceStack: stack);
+    _items = next;
+    _safeNotify();
+  }
+
+  void toggleAppearanceEntryVisibility(String objectId, String entryId) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final item = _items[idx];
+    final ei = item.appearanceStack.indexWhere((e) => e.id == entryId);
+    if (ei < 0) return;
+    _pushUndo();
+    final stack = List<AppearanceStackEntry>.from(item.appearanceStack);
+    stack[ei] = stack[ei].copyWith(visible: !stack[ei].visible);
+    final next = List<StudioItem>.from(_items);
+    next[idx] = item.copyWith(appearanceStack: stack);
+    _items = next;
+    _safeNotify();
+  }
+
+  void reorderAppearanceEntry(String objectId, int oldIndex, int newIndex) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final item = _items[idx];
+    final stack = List<AppearanceStackEntry>.from(item.appearanceStack);
+    if (oldIndex < 0 || oldIndex >= stack.length) return;
+    final target = newIndex.clamp(0, stack.length - 1);
+    if (target == oldIndex) return;
+    _pushUndo();
+    final moved = stack.removeAt(oldIndex);
+    stack.insert(target, moved);
+    final next = List<StudioItem>.from(_items);
+    next[idx] = item.copyWith(appearanceStack: stack);
+    _items = next;
+    _safeNotify();
+  }
+
+  void updateAppearanceEntry(
+    String objectId,
+    AppearanceStackEntry updated, {
+    bool recordUndo = true,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final item = _items[idx];
+    final ei = item.appearanceStack.indexWhere((e) => e.id == updated.id);
+    if (ei < 0) return;
+    if (recordUndo) _pushUndo();
+    final stack = List<AppearanceStackEntry>.from(item.appearanceStack);
+    stack[ei] = updated;
+    final next = List<StudioItem>.from(_items);
+    next[idx] = item.copyWith(appearanceStack: stack);
+    _items = next;
+    _safeNotify();
+  }
+
+  void setObjectGradient(
+    String objectId,
+    VectorGradient? gradient, {
+    bool recordUndo = true,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    if (recordUndo) _pushUndo();
+    final next = List<StudioItem>.from(_items);
+    next[idx] = next[idx].copyWith(
+      fillGradient: gradient,
+      hasFill: gradient != null ? true : next[idx].hasFill,
+    );
+    _items = next;
+    _safeNotify();
+  }
+
+  void updateGradientStop(
+    String objectId,
+    int stopIndex,
+    GradientStop updated, {
+    bool recordUndo = true,
+  }) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final grad = _items[idx].fillGradient;
+    if (grad == null || stopIndex < 0 || stopIndex >= grad.stops.length) return;
+    if (recordUndo) _pushUndo();
+    final stops = List<GradientStop>.from(grad.stops);
+    stops[stopIndex] = updated;
+    final next = List<StudioItem>.from(_items);
+    next[idx] = next[idx].copyWith(fillGradient: grad.copyWith(stops: stops));
+    _items = next;
+    _safeNotify();
+  }
+
+  void addGradientStop(String objectId, {double offset = 0.5}) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final grad = _items[idx].fillGradient;
+    if (grad == null) return;
+    _pushUndo();
+    final clamped = offset.clamp(0.0, 1.0);
+    final argb = grad.sampleArgb(clamped);
+    final r = (argb >> 16) & 0xFF;
+    final g = (argb >> 8) & 0xFF;
+    final b = argb & 0xFF;
+    final bi = ThreadCharts.findNearestBrotherIndexLab(r, g, b);
+    final stops = [
+      ...grad.stops,
+      GradientStop(offset: clamped, argb: argb, brotherIndex: bi),
+    ]..sort((a, b) => a.offset.compareTo(b.offset));
+    final next = List<StudioItem>.from(_items);
+    next[idx] = next[idx].copyWith(fillGradient: grad.copyWith(stops: stops));
+    _items = next;
+    _safeNotify();
+  }
+
+  void removeGradientStop(String objectId, int stopIndex) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final grad = _items[idx].fillGradient;
+    if (grad == null ||
+        grad.stops.length <= 2 ||
+        stopIndex < 0 ||
+        stopIndex >= grad.stops.length) {
+      return;
+    }
+    _pushUndo();
+    final stops = List<GradientStop>.from(grad.stops)..removeAt(stopIndex);
+    final next = List<StudioItem>.from(_items);
+    next[idx] = next[idx].copyWith(fillGradient: grad.copyWith(stops: stops));
+    _items = next;
+    _safeNotify();
+  }
+
+  /// Quantizes a smooth gradient into discrete embroidery thread stops so the
+  /// design preview reflects real stitch-thread color bands.
+  void quantizeGradientToStitchBands(String objectId, {int bands = 3}) {
+    final idx = _items.indexWhere((i) => i.id == objectId && !i.excluded);
+    if (idx < 0 || _items[idx].locked) return;
+    final grad = _items[idx].fillGradient;
+    if (grad == null) return;
+    _pushUndo();
+    final quantized = grad.quantizeStopsToBands(bands);
+    final next = List<StudioItem>.from(_items);
+    next[idx] = next[idx].copyWith(
+      fillGradient: grad.copyWith(stops: quantized),
+    );
+    _items = next;
+    _safeNotify();
+  }
+
+  DocumentSwatch addDocumentSwatch({
+    required String name,
+    required int r,
+    required int g,
+    required int b,
+    bool isGlobal = true,
+  }) {
+    _pushUndo();
+    final cr = r.clamp(0, 255);
+    final cg = g.clamp(0, 255);
+    final cb = b.clamp(0, 255);
+    final swatch = DocumentSwatch(
+      id: 'sw_${++_swatchCounter}',
+      name: name.trim().isEmpty ? 'Swatch $_swatchCounter' : name.trim(),
+      r: cr,
+      g: cg,
+      b: cb,
+      isGlobal: isGlobal,
+      brotherIndex: ThreadCharts.findNearestBrotherIndexLab(cr, cg, cb),
+    );
+    _documentSwatches = [..._documentSwatches, swatch];
+    _safeNotify();
+    return swatch;
+  }
+
+  /// Updates a document swatch; when [isGlobal] is true, propagates the new RGB
+  /// and nearest Brother thread index to every linked object and stack entry.
+  Future<void> updateDocumentSwatch(
+    String swatchId, {
+    String? name,
+    int? r,
+    int? g,
+    int? b,
+    bool? isGlobal,
+  }) async {
+    final idx = _documentSwatches.indexWhere((s) => s.id == swatchId);
+    if (idx < 0) return;
+    _pushUndo();
+    final updated = _documentSwatches[idx].copyWith(
+      name: name,
+      r: r,
+      g: g,
+      b: b,
+      isGlobal: isGlobal,
+    );
+    final nextSwatches = List<DocumentSwatch>.from(_documentSwatches);
+    nextSwatches[idx] = updated;
+    _documentSwatches = nextSwatches;
+
+    var touchedObjects = false;
+    if (updated.isGlobal) {
+      final brotherMatch = BrotherPalette.byIndex(updated.resolvedBrotherIndex);
+      _items = _items.map((item) {
+        var cur = item;
+        if (item.linkedSwatchId == swatchId) {
+          touchedObjects = true;
+          cur = cur.copyWith(
+            baseObject: copyStudioObject(
+              item.baseObject,
+              brotherIndex: brotherMatch.index,
+              brotherName: brotherMatch.name,
+              colorR: updated.r,
+              colorG: updated.g,
+              colorB: updated.b,
+            ),
+            threadBrand: ThreadBrand.brother,
+            threadCode: '${brotherMatch.index}',
+            threadName: updated.name,
+          );
+        }
+        if (cur.appearanceStack.any((e) => e.linkedSwatchId == swatchId)) {
+          cur = cur.copyWith(
+            appearanceStack: cur.appearanceStack
+                .map(
+                  (e) => e.linkedSwatchId == swatchId
+                      ? e.copyWith(
+                          colorArgb: updated.argb,
+                          brotherIndex: brotherMatch.index,
+                        )
+                      : e,
+                )
+                .toList(growable: false),
+          );
+        }
+        return cur;
+      }).toList();
+    }
+
+    if (touchedObjects) {
+      _rebuildTransformedObjects();
+      _safeNotify();
+      await regenerateStitches(immediate: true);
+    } else {
+      _safeNotify();
+    }
+  }
+
+  void deleteDocumentSwatch(String swatchId) {
+    final before = _documentSwatches.length;
+    final nextSwatches =
+        _documentSwatches.where((s) => s.id != swatchId).toList();
+    if (nextSwatches.length == before) return;
+    _pushUndo();
+    _documentSwatches = nextSwatches;
+    _items = _items
+        .map(
+          (item) => item.linkedSwatchId == swatchId
+              ? item.copyWith(linkedSwatchId: null)
+              : item,
+        )
+        .toList();
+    _safeNotify();
+  }
+
+  Future<void> applyDocumentSwatchToSelection(String swatchId) async {
+    final swIdx = _documentSwatches.indexWhere((s) => s.id == swatchId);
+    if (swIdx < 0) return;
+    final sw = _documentSwatches[swIdx];
+    final targetIds = selectedItems
+        .where((i) => !i.locked)
+        .map((i) => i.id)
+        .toSet();
+    if (targetIds.isEmpty) return;
+    _pushUndo();
+    final bc = BrotherPalette.byIndex(sw.resolvedBrotherIndex);
+    _items = _items.map((item) {
+      if (!targetIds.contains(item.id)) return item;
+      return item.copyWith(
+        baseObject: copyStudioObject(
+          item.baseObject,
+          brotherIndex: bc.index,
+          brotherName: bc.name,
+          colorR: sw.r,
+          colorG: sw.g,
+          colorB: sw.b,
+        ),
+        threadBrand: ThreadBrand.brother,
+        threadCode: '${bc.index}',
+        threadName: sw.name,
+        linkedSwatchId: sw.isGlobal ? sw.id : null,
+        hasFill: true,
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    _safeNotify();
+    await regenerateStitches(immediate: true);
+  }
+
+  int importPaletteBytes(Uint8List bytes, {required String fileName}) {
+    final lower = fileName.toLowerCase();
+    final imported = lower.endsWith('.ase')
+        ? parseAsePalette(bytes, idPrefix: 'sw_ase_${++_swatchCounter}')
+        : parseGplPalette(
+            utf8.decode(bytes, allowMalformed: true),
+            idPrefix: 'sw_gpl_${++_swatchCounter}',
+          );
+    if (imported.isEmpty) return 0;
+    _pushUndo();
+    final merged = List<DocumentSwatch>.from(_documentSwatches);
+    for (final s in imported) {
+      merged.add(s.copyWith(id: 'sw_${++_swatchCounter}'));
+    }
+    _documentSwatches = merged;
+    _safeNotify();
+    return imported.length;
+  }
+
+  String exportPaletteGpl() => exportGplPalette(
+        _documentSwatches,
+        name: _designLabel,
+      );
+
+  Uint8List exportPaletteAse() => exportAsePalette(_documentSwatches);
+
+  // ---------------------------------------------------------------------------
+  // Group 2 — Nested Layers, Isolation Mode, Artboards, Numeric Bounds,
+  // Ruler Guides, Snap-to-Segment, Wireframe Mode & Navigator Minimap
+  // ---------------------------------------------------------------------------
+
+  bool _isLayerInSubtree(String? candidateId, String rootId) {
+    var cur = candidateId;
+    final seen = <String>{};
+    while (cur != null && seen.add(cur)) {
+      if (cur == rootId) return true;
+      StudioLayer? found;
+      for (final l in _layers) {
+        if (l.id == cur) {
+          found = l;
+          break;
+        }
+      }
+      cur = found?.parentLayerId;
+    }
+    return false;
+  }
+
+  /// Returns whether [item] is effectively visible after ancestor layer toggles.
+  bool isItemEffectivelyVisible(StudioItem item) {
+    if (item.excluded || !item.visible) return false;
+    var cur = item.layerId;
+    final seen = <String>{};
+    while (cur != null && seen.add(cur)) {
+      StudioLayer? layer;
+      for (final l in _layers) {
+        if (l.id == cur) {
+          layer = l;
+          break;
+        }
+      }
+      if (layer == null) break;
+      if (!layer.visible) return false;
+      cur = layer.parentLayerId;
+    }
+    return true;
+  }
+
+  /// Returns whether [item] belongs to the currently isolated group/layer.
+  bool isItemInIsolation(StudioItem item) {
+    if (!isInIsolationMode) return true;
+    if (_isolatedGroupId != null) return item.groupId == _isolatedGroupId;
+    if (_isolatedLayerId != null) {
+      return _isLayerInSubtree(item.layerId, _isolatedLayerId!);
+    }
+    return true;
+  }
+
+  StudioLayer createLayer({
+    String? name,
+    String? parentLayerId,
+    int colorTagArgb = 0xFF3B82F6,
+  }) {
+    _pushUndo();
+    final layer = StudioLayer(
+      id: 'layer_${++_layerCounter}',
+      name: (name != null && name.trim().isNotEmpty)
+          ? name.trim()
+          : 'Layer $_layerCounter',
+      parentLayerId: parentLayerId,
+      colorTagArgb: colorTagArgb,
+    );
+    _layers = [..._layers, layer];
+    _safeNotify();
+    return layer;
+  }
+
+  void renameLayer(String layerId, String nextName) {
+    final trimmed = nextName.trim();
+    if (trimmed.isEmpty) return;
+    final idx = _layers.indexWhere((l) => l.id == layerId);
+    if (idx < 0 || _layers[idx].name == trimmed) return;
+    _pushUndo();
+    final next = List<StudioLayer>.from(_layers);
+    next[idx] = next[idx].copyWith(name: trimmed);
+    _layers = next;
+    _safeNotify();
+  }
+
+  void setLayerColorTag(String layerId, int argb) {
+    final idx = _layers.indexWhere((l) => l.id == layerId);
+    if (idx < 0) return;
+    _pushUndo();
+    final next = List<StudioLayer>.from(_layers);
+    next[idx] = next[idx].copyWith(colorTagArgb: argb);
+    _layers = next;
+    _safeNotify();
+  }
+
+  /// Reparents [layerId] under [newParentId], rejecting self/descendant cycles.
+  bool reparentLayer(String layerId, String? newParentId) {
+    final idx = _layers.indexWhere((l) => l.id == layerId);
+    if (idx < 0) return false;
+    if (newParentId != null && _isLayerInSubtree(newParentId, layerId)) {
+      return false;
+    }
+    if (_layers[idx].parentLayerId == newParentId) return false;
+    _pushUndo();
+    final next = List<StudioLayer>.from(_layers);
+    next[idx] = next[idx].copyWith(parentLayerId: newParentId);
+    _layers = next;
+    _safeNotify();
+    return true;
+  }
+
+  void assignItemsToLayer(Set<String> itemIds, String? layerId) {
+    if (itemIds.isEmpty) return;
+    _pushUndo();
+    _items = _items
+        .map(
+          (i) => itemIds.contains(i.id) ? i.copyWith(layerId: layerId) : i,
+        )
+        .toList();
+    _safeNotify();
+  }
+
+  void toggleLayerVisibility(String layerId) {
+    final idx = _layers.indexWhere((l) => l.id == layerId);
+    if (idx < 0) return;
+    _pushUndo();
+    final next = List<StudioLayer>.from(_layers);
+    next[idx] = next[idx].copyWith(visible: !next[idx].visible);
+    _layers = next;
+    _safeNotify();
+  }
+
+  void toggleLayerLock(String layerId) {
+    final idx = _layers.indexWhere((l) => l.id == layerId);
+    if (idx < 0) return;
+    _pushUndo();
+    final next = List<StudioLayer>.from(_layers);
+    next[idx] = next[idx].copyWith(locked: !next[idx].locked);
+    _layers = next;
+    _safeNotify();
+  }
+
+  void toggleLayerExpanded(String layerId) {
+    final idx = _layers.indexWhere((l) => l.id == layerId);
+    if (idx < 0) return;
+    final next = List<StudioLayer>.from(_layers);
+    next[idx] = next[idx].copyWith(expanded: !next[idx].expanded);
+    _layers = next;
+    _safeNotify();
+  }
+
+  void deleteLayer(String layerId) {
+    final idx = _layers.indexWhere((l) => l.id == layerId);
+    if (idx < 0) return;
+    _pushUndo();
+    final fallbackParent = _layers[idx].parentLayerId;
+    _layers = _layers
+        .where((l) => l.id != layerId)
+        .map(
+          (l) => l.parentLayerId == layerId
+              ? l.copyWith(parentLayerId: fallbackParent)
+              : l,
+        )
+        .toList();
+    _items = _items
+        .map(
+          (i) => i.layerId == layerId
+              ? i.copyWith(layerId: fallbackParent)
+              : i,
+        )
+        .toList();
+    if (_isolatedLayerId == layerId) _isolatedLayerId = null;
+    _safeNotify();
+  }
+
+  void enterIsolationMode({String? groupId, String? layerId}) {
+    if (groupId == null && layerId == null) return;
+    _isolatedGroupId = groupId;
+    _isolatedLayerId = groupId == null ? layerId : null;
+    _selectedObjectIds = _items
+        .where((i) => !i.excluded && isItemInIsolation(i))
+        .map((i) => i.id)
+        .toSet();
+    _safeNotify();
+  }
+
+  void exitIsolationMode() {
+    if (!isInIsolationMode) return;
+    _isolatedGroupId = null;
+    _isolatedLayerId = null;
+    _safeNotify();
+  }
+
+  StudioArtboard addArtboard({
+    String? name,
+    double? widthMm,
+    double? heightMm,
+  }) {
+    _pushUndo();
+    final list = List<StudioArtboard>.from(_artboards);
+    if (list.isEmpty) {
+      final first = StudioArtboard(
+        id: 'ab_${++_artboardCounter}',
+        name: 'Artboard 1',
+        xMm: 0.0,
+        yMm: 0.0,
+        widthMm: _machinePreset.hoopWidthMm,
+        heightMm: _machinePreset.hoopHeightMm,
+      );
+      list.add(first);
+      _activeArtboardId ??= first.id;
+    }
+    final w = (widthMm ?? _machinePreset.hoopWidthMm).clamp(20.0, 500.0);
+    final h = (heightMm ?? _machinePreset.hoopHeightMm).clamp(20.0, 500.0);
+    final maxRight = list.fold<double>(
+      double.negativeInfinity,
+      (acc, ab) => math.max(acc, ab.maxX),
+    );
+    final created = StudioArtboard(
+      id: 'ab_${++_artboardCounter}',
+      name: (name != null && name.trim().isNotEmpty)
+          ? name.trim()
+          : 'Artboard ${list.length + 1}',
+      xMm: maxRight + 15.0 + w * 0.5,
+      yMm: 0.0,
+      widthMm: w,
+      heightMm: h,
+    );
+    list.add(created);
+    _artboards = list;
+    _activeArtboardId = created.id;
+    _safeNotify();
+    return created;
+  }
+
+  void renameArtboard(String artboardId, String nextName) {
+    final trimmed = nextName.trim();
+    if (trimmed.isEmpty) return;
+    final idx = _artboards.indexWhere((a) => a.id == artboardId);
+    if (idx < 0 || _artboards[idx].name == trimmed) return;
+    _pushUndo();
+    final next = List<StudioArtboard>.from(_artboards);
+    next[idx] = next[idx].copyWith(name: trimmed);
+    _artboards = next;
+    _safeNotify();
+  }
+
+  void resizeArtboard(
+    String artboardId, {
+    double? widthMm,
+    double? heightMm,
+    double? xMm,
+    double? yMm,
+  }) {
+    final idx = _artboards.indexWhere((a) => a.id == artboardId);
+    if (idx < 0) return;
+    _pushUndo();
+    final next = List<StudioArtboard>.from(_artboards);
+    next[idx] = next[idx].copyWith(
+      widthMm: widthMm,
+      heightMm: heightMm,
+      xMm: xMm,
+      yMm: yMm,
+    );
+    _artboards = next;
+    _safeNotify();
+  }
+
+  void deleteArtboard(String artboardId) {
+    if (_artboards.length <= 1) return;
+    final next = _artboards.where((a) => a.id != artboardId).toList();
+    if (next.length == _artboards.length) return;
+    _pushUndo();
+    _artboards = next;
+    if (_activeArtboardId == artboardId) {
+      _activeArtboardId = next.first.id;
+    }
+    _safeNotify();
+  }
+
+  void selectArtboard(String artboardId) {
+    if (_activeArtboardId == artboardId) return;
+    if (!_artboards.any((a) => a.id == artboardId)) return;
+    _activeArtboardId = artboardId;
+    _safeNotify();
+  }
+
+  String exportArtboardSvgText(String artboardId) {
+    StudioArtboard? ab;
+    for (final a in _artboards) {
+      if (a.id == artboardId) {
+        ab = a;
+        break;
+      }
+    }
+    final objs = visibleTransformedObjects;
+    if (ab == null) {
+      return exportAppearanceAwareSvg(
+        items: _items,
+        transformedObjects: objs,
+        label: _designLabel,
+      );
+    }
+    return exportAppearanceAwareSvg(
+      items: _items,
+      transformedObjects: objs,
+      label: '${_designLabel}_${ab.name}',
+      viewMinX: ab.minX + _baseCenterX - _offsetXMm,
+      viewMinY: ab.minY + _baseCenterY - _offsetYMm,
+      viewWidthMm: ab.widthMm,
+      viewHeightMm: ab.heightMm,
+    );
+  }
+
+  /// Moves and/or resizes the unlocked selection numerically in millimeter space.
+  Future<void> setSelectedObjectBounds({
+    double? xMm,
+    double? yMm,
+    double? widthMm,
+    double? heightMm,
+    bool keepAspect = false,
+  }) async {
+    final targetIds = selectedItems
+        .where((i) => !i.locked)
+        .map((i) => i.id)
+        .toSet();
+    if (targetIds.isEmpty) return;
+
+    final selectedObjs = _items
+        .where((i) => targetIds.contains(i.id))
+        .map((i) => i.baseObject)
+        .toList(growable: false);
+    final b = computeObjectsBounds(selectedObjs);
+    final curW = math.max(0.1, b.maxX - b.minX);
+    final curH = math.max(0.1, b.maxY - b.minY);
+    final curCx = (b.minX + b.maxX) * 0.5;
+    final curCy = (b.minY + b.maxY) * 0.5;
+
+    var sx = widthMm != null ? (widthMm.clamp(0.5, 400.0) / curW) : 1.0;
+    var sy = heightMm != null ? (heightMm.clamp(0.5, 400.0) / curH) : 1.0;
+    if (keepAspect) {
+      if (widthMm != null && heightMm == null) {
+        sy = sx;
+      } else if (heightMm != null && widthMm == null) {
+        sx = sy;
+      }
+    }
+
+    final nextCx = xMm ?? curCx;
+    final nextCy = yMm ?? curCy;
+    final dx = nextCx - curCx;
+    final dy = nextCy - curCy;
+
+    _pushUndo();
+    _items = _items.map((item) {
+      if (!targetIds.contains(item.id)) return item;
+      var obj = item.baseObject;
+      if ((sx - 1.0).abs() > 1e-5 || (sy - 1.0).abs() > 1e-5) {
+        obj = scaleStudioObject(
+          obj,
+          pivotX: curCx,
+          pivotY: curCy,
+          scaleX: sx,
+          scaleY: sy,
+        );
+      }
+      if (dx.abs() > 1e-5 || dy.abs() > 1e-5) {
+        obj = translateStudioObject(obj, dx, dy);
+      }
+      final nextBp = item.bezierPath?.copyWith(
+        anchors: item.bezierPath!.anchors
+            .map(
+              (a) => a.copyWith(
+                position: Point2D(
+                  x: curCx + (a.position.x - curCx) * sx + dx,
+                  y: curCy + (a.position.y - curCy) * sy + dy,
+                ),
+                inHandle: a.inHandle == null
+                    ? null
+                    : Point2D(
+                        x: curCx + (a.inHandle!.x - curCx) * sx + dx,
+                        y: curCy + (a.inHandle!.y - curCy) * sy + dy,
+                      ),
+                outHandle: a.outHandle == null
+                    ? null
+                    : Point2D(
+                        x: curCx + (a.outHandle!.x - curCx) * sx + dx,
+                        y: curCy + (a.outHandle!.y - curCy) * sy + dy,
+                      ),
+              ),
+            )
+            .toList(growable: false),
+      );
+      final nextRect = item.rectMeta?.copyWith(
+        x: curCx + (item.rectMeta!.x - curCx) * sx + dx,
+        y: curCy + (item.rectMeta!.y - curCy) * sy + dy,
+        widthMm: (item.rectMeta!.widthMm * sx).clamp(0.5, 400.0),
+        heightMm: (item.rectMeta!.heightMm * sy).clamp(0.5, 400.0),
+      );
+      return item.copyWith(
+        baseObject: obj,
+        bezierPath: nextBp,
+        rectMeta: nextRect,
+        textMeta: item.textMeta?.translate(dx, dy),
+      );
+    }).toList();
+    _rebuildTransformedObjects();
+    _safeNotify();
+    await regenerateStitches(immediate: true);
+  }
+
+  RulerGuide addRulerGuide({
+    required bool isHorizontal,
+    required double coordHoopMm,
+  }) {
+    _pushUndo();
+    final guide = RulerGuide(
+      id: 'guide_${++_guideCounter}',
+      isHorizontal: isHorizontal,
+      coordHoopMm: coordHoopMm,
+    );
+    _guides = [..._guides, guide];
+    _safeNotify();
+    return guide;
+  }
+
+  void moveRulerGuide(String guideId, double coordHoopMm, {bool recordUndo = false}) {
+    if (_guidesLocked) return;
+    final idx = _guides.indexWhere((g) => g.id == guideId);
+    if (idx < 0) return;
+    if (recordUndo) _pushUndo();
+    final next = List<RulerGuide>.from(_guides);
+    next[idx] = next[idx].copyWith(coordHoopMm: coordHoopMm);
+    _guides = next;
+    _safeNotify();
+  }
+
+  void removeRulerGuide(String guideId) {
+    if (_guidesLocked) return;
+    final next = _guides.where((g) => g.id != guideId).toList();
+    if (next.length == _guides.length) return;
+    _pushUndo();
+    _guides = next;
+    _safeNotify();
+  }
+
+  void clearRulerGuides() {
+    if (_guides.isEmpty) return;
+    _pushUndo();
+    _guides = const [];
+    _safeNotify();
+  }
+
+  void toggleGuidesLocked() {
+    _guidesLocked = !_guidesLocked;
+    _safeNotify();
+  }
+
+  void toggleSnapToSegments() {
+    _snapToSegments = !_snapToSegments;
+    _safeNotify();
+  }
+
+  void toggleWireframeMode() {
+    _wireframeMode = !_wireframeMode;
+    _safeNotify();
+  }
+
+  void toggleNavigatorMinimap() {
+    _showNavigatorMinimap = !_showNavigatorMinimap;
+    _safeNotify();
+  }
+
+  void setNavigatorMinimap(bool visible) {
+    if (_showNavigatorMinimap == visible) return;
+    _showNavigatorMinimap = visible;
+    _safeNotify();
   }
 
   Future<Uint8List> exportSvgBytes() async {
@@ -6287,6 +7830,9 @@ class StudioController extends ChangeNotifier {
       EmbroideryExportFormat.dst => exportDstBytes(),
       EmbroideryExportFormat.jef => exportJefBytes(),
       EmbroideryExportFormat.exp => exportExpBytes(),
+      EmbroideryExportFormat.vp3 => exportVp3Bytes(),
+      EmbroideryExportFormat.xxx => exportXxxBytes(),
+      EmbroideryExportFormat.hus => exportHusBytes(),
       EmbroideryExportFormat.svg => exportSvgBytes(),
     };
   }
@@ -6316,11 +7862,7 @@ class StudioController extends ChangeNotifier {
       return '#${h(r)}${h(g)}${h(b)}';
     }
 
-    String brandDisplay(ThreadBrand brand) => switch (brand) {
-          ThreadBrand.brother => 'Brother',
-          ThreadBrand.madeiraPolyneon => 'Madeira Polyneon',
-          ThreadBrand.isacord40 => 'Isacord 40',
-        };
+    String brandDisplay(ThreadBrand brand) => brand.displayName;
 
     final stops = <WorksheetColorStop>[];
     if (plan != null && plan.blocks.isNotEmpty) {
@@ -6410,6 +7952,11 @@ class StudioController extends ChangeNotifier {
       activeFabricPresetId: _activeFabricPresetId,
       colorways: List<StudioColorway>.from(_colorways),
       activeColorwayId: _activeColorwayId,
+      documentSwatches: List<DocumentSwatch>.from(_documentSwatches),
+      layers: List<StudioLayer>.from(_layers),
+      artboards: List<StudioArtboard>.from(_artboards),
+      activeArtboardId: _activeArtboardId,
+      guides: List<RulerGuide>.from(_guides),
     );
   }
 
@@ -6467,6 +8014,23 @@ class StudioController extends ChangeNotifier {
     _activeFabricPresetId = doc.activeFabricPresetId;
     _colorways = List<StudioColorway>.from(doc.colorways);
     _activeColorwayId = doc.activeColorwayId;
+    _documentSwatches = List<DocumentSwatch>.from(doc.documentSwatches);
+    var maxSwId = _swatchCounter;
+    final swPattern = RegExp(r'^sw_(\d+)$');
+    for (final sw in _documentSwatches) {
+      final m = swPattern.firstMatch(sw.id);
+      if (m != null) {
+        final parsed = int.tryParse(m.group(1)!) ?? 0;
+        if (parsed > maxSwId) maxSwId = parsed;
+      }
+    }
+    _swatchCounter = maxSwId;
+    _layers = List<StudioLayer>.from(doc.layers);
+    _artboards = List<StudioArtboard>.from(doc.artboards);
+    _activeArtboardId = doc.activeArtboardId;
+    _guides = List<RulerGuide>.from(doc.guides);
+    _isolatedGroupId = null;
+    _isolatedLayerId = null;
     var maxCwId = _colorwayCounter;
     final cwPattern = RegExp(r'^cw_(\d+)$');
     for (final cw in _colorways) {
@@ -6580,6 +8144,13 @@ class StudioController extends ChangeNotifier {
     _activeFabricPresetId = null;
     _colorways = const [];
     _activeColorwayId = null;
+    _documentSwatches = const [];
+    _layers = const [];
+    _artboards = const [];
+    _activeArtboardId = null;
+    _guides = const [];
+    _isolatedGroupId = null;
+    _isolatedLayerId = null;
     _angleUndoPushed = false;
     _selectedObjectIds = const {};
     _selectedNodeHandle = null;

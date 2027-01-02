@@ -353,6 +353,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
   Offset _dragRawAccumMm = Offset.zero;
   Offset _dragAppliedMm = Offset.zero;
   Offset? _dragStartPointerLocal;
+  String? _dragRulerGuideId;
+  ({String objectId, int segmentIndex, double t})? _activeBezierSegDrag;
+  Offset? _lastBezierSegMm;
 
   @override
   void dispose() {
@@ -682,6 +685,24 @@ class _StudioCanvasState extends State<StudioCanvas> {
     return pts;
   }
 
+  List<Segment2D> _collectSegmentSnapCandidates() {
+    final c = widget.controller;
+    if (!c.snapToSegments) return const [];
+    final segs = <Segment2D>[];
+    for (final obj in c.visibleTransformedObjects) {
+      for (final poly in obj.polygons) {
+        final ring = poly.outer;
+        if (ring.length < 2) continue;
+        final closed = !isOpenPolygon(poly);
+        final count = closed ? ring.length : ring.length - 1;
+        for (var i = 0; i < count && segs.length < 64; i++) {
+          segs.add(Segment2D(ring[i], ring[(i + 1) % ring.length]));
+        }
+      }
+    }
+    return segs;
+  }
+
   SnapResult _snapDesignOffset(
     Offset rawMm,
     _StudioViewport vp, {
@@ -694,10 +715,15 @@ class _StudioCanvasState extends State<StudioCanvas> {
       snapToGrid: c.snapToGrid,
       gridSpacingMm: c.gridSpacingMm,
       snapToPoints: c.snapToPoints,
+      snapToSegments: c.snapToSegments,
       bypassSnap: _isAltPressed,
       pointCandidatesDesignMm: _collectPointSnapCandidates(
         excludeNode: excludeNode,
       ),
+      segmentCandidatesDesignMm: _collectSegmentSnapCandidates(),
+      guideLinesHoopMm: c.guides
+          .map((g) => (isHorizontal: g.isHorizontal, coordHoopMm: g.coordHoopMm))
+          .toList(growable: false),
       designCenterX: vp.designCenterX,
       designCenterY: vp.designCenterY,
       offsetXMm: vp.offsetXMm,
@@ -1131,6 +1157,31 @@ class _StudioCanvasState extends State<StudioCanvas> {
         return;
       }
 
+      // Direct curved Bézier segment drag in Node Edit (N) mode.
+      final mmForCurve = vp.screenToDesignMm(event.localPosition);
+      final curveTolMm = math.max(1.5, 10.0 / math.max(1e-6, vp.pxPerMm));
+      for (final sid in c.selectedObjectIds) {
+        if (c.lockedObjectIds.contains(sid)) continue;
+        final bp = c.transformedBezierPathFor(sid);
+        if (bp == null) continue;
+        final hit = hitTestBezierSegment(
+          bp,
+          mmForCurve.dx,
+          mmForCurve.dy,
+          toleranceMm: curveTolMm,
+        );
+        if (hit != null) {
+          _activeBezierSegDrag = (
+            objectId: sid,
+            segmentIndex: hit.segmentIndex,
+            t: hit.t,
+          );
+          _lastBezierSegMm = mmForCurve;
+          c.beginSegmentDrag();
+          return;
+        }
+      }
+
       _lastNodeTapTime = null;
       _lastNodeTapScreen = null;
       c.selectNodeHandle(null);
@@ -1513,6 +1564,36 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (_activeBezierSegDrag != null && _lastBezierSegMm != null) {
+      final currMm = vp.screenToDesignMm(event.localPosition);
+      final delta = currMm - _lastBezierSegMm!;
+      _lastBezierSegMm = currMm;
+      final d = _activeBezierSegDrag!;
+      c.dragBezierSegment(
+        d.objectId,
+        segmentIndex: d.segmentIndex,
+        t: d.t,
+        dxDesignMm: delta.dx,
+        dyDesignMm: delta.dy,
+      );
+      return;
+    }
+
+    if (_activeBezierSegDrag != null && _lastBezierSegMm != null) {
+      final currMm = vp.screenToDesignMm(event.localPosition);
+      final delta = currMm - _lastBezierSegMm!;
+      _lastBezierSegMm = currMm;
+      final d = _activeBezierSegDrag!;
+      c.dragBezierSegment(
+        d.objectId,
+        segmentIndex: d.segmentIndex,
+        t: d.t,
+        dxDesignMm: delta.dx,
+        dyDesignMm: delta.dy,
+      );
+      return;
+    }
+
     if (_isDraggingDesign &&
         _lastPanPointer != null &&
         _lastSelectDragDesignMm != null) {
@@ -1604,6 +1685,12 @@ class _StudioCanvasState extends State<StudioCanvas> {
           snapToGrid: c.snapToGrid,
           gridSpacingMm: c.gridSpacingMm,
           dragOriginCenterHoopMm: originCenter,
+          guideLinesHoopMm: c.guides
+              .map(
+                (g) =>
+                    (isHorizontal: g.isHorizontal, coordHoopMm: g.coordHoopMm),
+              )
+              .toList(growable: false),
           bypassSnap: _isAltPressed,
         );
         targetDelta = Offset(
@@ -1747,9 +1834,34 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (_activeBezierSegDrag != null) {
+      _activeBezierSegDrag = null;
+      _lastBezierSegMm = null;
+      c.endSegmentDrag();
+      return;
+    }
+
     if (_shapeStartDesignMm != null && _shapeCurrentDesignMm != null) {
       final start = _shapeStartDesignMm!;
       final end = _shapeCurrentDesignMm!;
+      if (tool == StudioTool.drawArc) {
+        setState(() {
+          _shapeStartDesignMm = null;
+          _shapeCurrentDesignMm = null;
+          _activeSnapIndicatorDesignMm = null;
+        });
+        c.commitArcPrimitive(start.dx, start.dy, end.dx, end.dy);
+        return;
+      }
+      if (tool == StudioTool.drawSpiral) {
+        setState(() {
+          _shapeStartDesignMm = null;
+          _shapeCurrentDesignMm = null;
+          _activeSnapIndicatorDesignMm = null;
+        });
+        c.commitSpiralPrimitive(start.dx, start.dy, end.dx, end.dy);
+        return;
+      }
       if (tool == StudioTool.drawLine) {
         setState(() {
           _shapeStartDesignMm = null;
@@ -1986,6 +2098,12 @@ class _StudioCanvasState extends State<StudioCanvas> {
       _handlePreviewLabel = null;
       c.endSelectionTransform();
     }
+    if (_activeBezierSegDrag != null) {
+      _activeBezierSegDrag = null;
+      _lastBezierSegMm = null;
+      c.endSegmentDrag();
+    }
+
     if (_isDraggingDesign && _dragMovedDesign) {
       if (_isTranslatingSelected) {
         c.endObjectTranslate();
@@ -2121,7 +2239,24 @@ class _StudioCanvasState extends State<StudioCanvas> {
                             y: _shapeCurrentDesignMm!.dy,
                           ),
                         ]
-                      : buildVectorPrimitiveRing(
+                      : c.activeTool == StudioTool.drawArc
+                          ? buildArcPolyline(
+                              _shapeStartDesignMm!.dx,
+                              _shapeStartDesignMm!.dy,
+                              _shapeCurrentDesignMm!.dx,
+                              _shapeCurrentDesignMm!.dy,
+                              sweepAngleDeg: c.arcSweepDeg,
+                              closedPie: c.arcClosedPie,
+                            )
+                          : c.activeTool == StudioTool.drawSpiral
+                              ? buildSpiralPolyline(
+                                  _shapeStartDesignMm!.dx,
+                                  _shapeStartDesignMm!.dy,
+                                  _shapeCurrentDesignMm!.dx,
+                                  _shapeCurrentDesignMm!.dy,
+                                  turns: c.spiralTurns,
+                                )
+                              : buildVectorPrimitiveRing(
                           tool: c.activeTool,
                           x0: _shapeStartDesignMm!.dx,
                           y0: _shapeStartDesignMm!.dy,
@@ -2176,23 +2311,54 @@ class _StudioCanvasState extends State<StudioCanvas> {
                             ),
                           ),
                           Expanded(
-                            child: ValueListenableBuilder<Offset?>(
-                              valueListenable:
-                                  widget.canvasController.cursorMmNotifier,
-                              builder: (context, cursorMm, _) {
-                                return CustomPaint(
-                                  size: Size(plotSize.width, _topRulerHeight),
-                                  painter: _RulerPainter(
-                                    horizontal: true,
-                                    viewport: vp,
-                                    cursorMm: cursorMm,
-                                    bgColor: rulerBg,
-                                    fgColor: rulerFg,
-                                    borderColor: cs.outlineVariant,
-                                    accentColor: cs.primary,
+                            child: GestureDetector(
+                              key: const ValueKey('top_ruler_drag_target'),
+                              behavior: HitTestBehavior.opaque,
+                              onVerticalDragStart: (d) {
+                                final hoopMm = vp.screenToHoopMm(
+                                  Offset(d.localPosition.dx, 0),
+                                );
+                                _dragRulerGuideId = c
+                                    .addRulerGuide(
+                                      isHorizontal: true,
+                                      coordHoopMm: hoopMm.dy,
+                                    )
+                                    .id;
+                              },
+                              onVerticalDragUpdate: (d) {
+                                if (_dragRulerGuideId == null) return;
+                                final hoopMm = vp.screenToHoopMm(
+                                  Offset(
+                                    d.localPosition.dx,
+                                    d.localPosition.dy - _topRulerHeight,
                                   ),
                                 );
+                                c.moveRulerGuide(
+                                  _dragRulerGuideId!,
+                                  hoopMm.dy,
+                                );
                               },
+                              onVerticalDragEnd: (_) {
+                                _dragRulerGuideId = null;
+                              },
+                              child: ValueListenableBuilder<Offset?>(
+                                valueListenable:
+                                    widget.canvasController.cursorMmNotifier,
+                                builder: (context, cursorMm, _) {
+                                  return CustomPaint(
+                                    size: Size(plotSize.width, _topRulerHeight),
+                                    painter: _RulerPainter(
+                                      horizontal: true,
+                                      viewport: vp,
+                                      cursorMm: cursorMm,
+                                      bgColor: rulerBg,
+                                      fgColor: rulerFg,
+                                      borderColor: cs.outlineVariant,
+                                      accentColor: cs.primary,
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
                           ),
                         ],
@@ -2206,23 +2372,54 @@ class _StudioCanvasState extends State<StudioCanvas> {
                         if (showRulers)
                           SizedBox(
                             width: _leftRulerWidth,
-                            child: ValueListenableBuilder<Offset?>(
-                              valueListenable:
-                                  widget.canvasController.cursorMmNotifier,
-                              builder: (context, cursorMm, _) {
-                                return CustomPaint(
-                                  size: Size(_leftRulerWidth, plotSize.height),
-                                  painter: _RulerPainter(
-                                    horizontal: false,
-                                    viewport: vp,
-                                    cursorMm: cursorMm,
-                                    bgColor: rulerBg,
-                                    fgColor: rulerFg,
-                                    borderColor: cs.outlineVariant,
-                                    accentColor: cs.primary,
+                            child: GestureDetector(
+                              key: const ValueKey('left_ruler_drag_target'),
+                              behavior: HitTestBehavior.opaque,
+                              onHorizontalDragStart: (d) {
+                                final hoopMm = vp.screenToHoopMm(
+                                  Offset(0, d.localPosition.dy),
+                                );
+                                _dragRulerGuideId = c
+                                    .addRulerGuide(
+                                      isHorizontal: false,
+                                      coordHoopMm: hoopMm.dx,
+                                    )
+                                    .id;
+                              },
+                              onHorizontalDragUpdate: (d) {
+                                if (_dragRulerGuideId == null) return;
+                                final hoopMm = vp.screenToHoopMm(
+                                  Offset(
+                                    d.localPosition.dx - _leftRulerWidth,
+                                    d.localPosition.dy,
                                   ),
                                 );
+                                c.moveRulerGuide(
+                                  _dragRulerGuideId!,
+                                  hoopMm.dx,
+                                );
                               },
+                              onHorizontalDragEnd: (_) {
+                                _dragRulerGuideId = null;
+                              },
+                              child: ValueListenableBuilder<Offset?>(
+                                valueListenable:
+                                    widget.canvasController.cursorMmNotifier,
+                                builder: (context, cursorMm, _) {
+                                  return CustomPaint(
+                                    size: Size(_leftRulerWidth, plotSize.height),
+                                    painter: _RulerPainter(
+                                      horizontal: false,
+                                      viewport: vp,
+                                      cursorMm: cursorMm,
+                                      bgColor: rulerBg,
+                                      fgColor: rulerFg,
+                                      borderColor: cs.outlineVariant,
+                                      accentColor: cs.primary,
+                                    ),
+                                  );
+                                },
+                              ),
                             ),
                           ),
                         Expanded(
@@ -2351,6 +2548,10 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                               _cachedImageBoundsMm,
                                           visibleObjects:
                                               c.visibleTransformedObjects,
+                                          itemsById: {
+                                            for (final it in c.activeItems)
+                                              it.id: it,
+                                          },
                                           selectedIds: c.selectedObjectIds,
                                           hoopLabel: s.hoopDimensionsLabel(
                                             c.machinePreset.hoopWidthMm.toInt(),
@@ -2447,6 +2648,18 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                               _activeSelectionHandle,
                                           selectionHandlePreviewLabel:
                                               _handlePreviewLabel,
+                                          wireframeMode: c.wireframeMode,
+                                          isInIsolationMode:
+                                              c.isInIsolationMode,
+                                          isolatedIds: c.isInIsolationMode
+                                              ? c.activeItems
+                                                  .where(c.isItemInIsolation)
+                                                  .map((i) => i.id)
+                                                  .toSet()
+                                              : const <String>{},
+                                          artboards: c.artboards,
+                                          activeArtboardId: c.activeArtboardId,
+                                          rulerGuides: c.guides,
                                         ),
                                       ),
                                     ),
@@ -3035,6 +3248,10 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                           : s.shapeHintPolygon,
                                                     StudioTool.drawLine =>
                                                       s.shapeHintLine,
+                                                    StudioTool.drawArc =>
+                                                      '${s.toolArc} (${c.arcSweepDeg.round()}°)',
+                                                    StudioTool.drawSpiral =>
+                                                      '${s.toolSpiral} (${c.spiralTurns.toStringAsFixed(1)}t)',
                                                     _ => s.shapeHintRect,
                                                   },
                                                   style: TextStyle(
@@ -3826,6 +4043,109 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                         ),
                                       ),
 
+                                    // Wireframe mode badge (Ctrl+Y)
+                                    if (c.wireframeMode)
+                                      Positioned(
+                                        left: 12,
+                                        top: 12,
+                                        child: Container(
+                                          key: const ValueKey(
+                                            'wireframe_mode_badge',
+                                          ),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: cs.secondaryContainer,
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                            border: Border.all(
+                                              color: cs.secondary,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            s.wireframeBadge,
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: cs.onSecondaryContainer,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Isolation Mode breadcrumb pill
+                                    if (c.isInIsolationMode)
+                                      Positioned(
+                                        top: 10,
+                                        left: c.wireframeMode ? 140 : 12,
+                                        child: Material(
+                                          elevation: 3,
+                                          color: cs.primaryContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(18),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 4,
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  Icons.filter_center_focus_rounded,
+                                                  size: 14,
+                                                  color: cs.onPrimaryContainer,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  s.isolationBreadcrumb(
+                                                    c.isolationLabel ?? '',
+                                                  ),
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: cs.onPrimaryContainer,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                InkWell(
+                                                  key: const ValueKey(
+                                                    'canvas_exit_isolation_btn',
+                                                  ),
+                                                  onTap: c.exitIsolationMode,
+                                                  child: Text(
+                                                    s.isolationExitButton,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w700,
+                                                      color: cs.primary,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Floating Navigator Minimap overlay
+                                    if (c.showNavigatorMinimap)
+                                      Positioned(
+                                        right: 12,
+                                        bottom: 58,
+                                        child: _NavigatorMinimapCard(
+                                          controller: c,
+                                          canvasController:
+                                              widget.canvasController,
+                                          viewport: vp,
+                                          plotSize: plotSize,
+                                          onClose: () =>
+                                              c.setNavigatorMinimap(false),
+                                        ),
+                                      ),
+
                                     // Floating Restore Deleted chip
                                     if (c.excludedCount > 0)
                                       Positioned(
@@ -4011,7 +4331,9 @@ class _StudioCanvasState extends State<StudioCanvas> {
       StudioTool.drawRect ||
       StudioTool.drawEllipse ||
       StudioTool.drawPolygon ||
-      StudioTool.drawLine =>
+      StudioTool.drawLine ||
+      StudioTool.drawArc ||
+      StudioTool.drawSpiral =>
         SystemMouseCursors.precise,
       _ => SystemMouseCursors.basic,
     };
@@ -4227,6 +4549,7 @@ class _StudioCanvasPainter extends CustomPainter {
     required this.cachedStitchImage,
     required this.cachedImageBoundsMm,
     required this.visibleObjects,
+    this.itemsById = const {},
     required this.selectedIds,
     required this.hoopLabel,
     required this.hoopOverflow,
@@ -4274,12 +4597,19 @@ class _StudioCanvasPainter extends CustomPainter {
     this.selectionHandles,
     this.activeSelectionHandle,
     this.selectionHandlePreviewLabel,
+    this.wireframeMode = false,
+    this.isInIsolationMode = false,
+    this.isolatedIds = const {},
+    this.artboards = const [],
+    this.activeArtboardId,
+    this.rulerGuides = const [],
   }) : super(repaint: simulatorVisible ? simulatorStitchNotifier : null);
 
   final _StudioViewport viewport;
   final ui.Image? cachedStitchImage;
   final Rect? cachedImageBoundsMm;
   final List<StudioObject> visibleObjects;
+  final Map<String, StudioItem> itemsById;
   final Set<String> selectedIds;
   final String hoopLabel;
   final bool hoopOverflow;
@@ -4328,6 +4658,12 @@ class _StudioCanvasPainter extends CustomPainter {
   final _SelectionBoxHandleSet? selectionHandles;
   final _SelectionHandleKind? activeSelectionHandle;
   final String? selectionHandlePreviewLabel;
+  final bool wireframeMode;
+  final bool isInIsolationMode;
+  final Set<String> isolatedIds;
+  final List<StudioArtboard> artboards;
+  final String? activeArtboardId;
+  final List<RulerGuide> rulerGuides;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -4443,8 +4779,58 @@ class _StudioCanvasPainter extends CustomPainter {
       tp.paint(canvas, Offset(hoopRect.left + 8, hoopRect.top - 18));
     }
 
-    // 3. Stitches OR live Vector appearance rendering
-    if (simulatorVisible && simulatorTimeline.totalStitches > 0) {
+    // 2b. Multiple Artboards frames & labels (when configured)
+    for (final ab in artboards) {
+      final isActive = ab.id == activeArtboardId;
+      final tl = viewport.hoopMmToScreen(ab.minX, ab.minY);
+      final br = viewport.hoopMmToScreen(ab.maxX, ab.maxY);
+      final abRect = Rect.fromPoints(tl, br);
+      canvas.drawRect(
+        abRect,
+        Paint()
+          ..color = isActive
+              ? const Color(0xFF06B6D4)
+              : (lightFabric
+                  ? const Color(0xFF94A3B8)
+                  : const Color(0xFF64748B))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isActive ? 2.0 : 1.2,
+      );
+      final abLabel = TextPainter(
+        text: TextSpan(
+          text: '${ab.name} (${ab.widthMm.round()}×${ab.heightMm.round()})',
+          style: TextStyle(
+            color: isActive ? const Color(0xFF06B6D4) : const Color(0xFF64748B),
+            fontSize: 10.5,
+            fontWeight: isActive ? FontWeight.w700 : FontWeight.w500,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      abLabel.paint(canvas, Offset(abRect.left + 4, abRect.top - 15));
+    }
+
+    // 2c. Custom Ruler Guides
+    if (rulerGuides.isNotEmpty) {
+      final gp = Paint()
+        ..color = const Color(0xCC06B6D4)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0;
+      for (final g in rulerGuides) {
+        if (g.isHorizontal) {
+          final p = viewport.hoopMmToScreen(0.0, g.coordHoopMm);
+          canvas.drawLine(Offset(0, p.dy), Offset(size.width, p.dy), gp);
+        } else {
+          final p = viewport.hoopMmToScreen(g.coordHoopMm, 0.0);
+          canvas.drawLine(Offset(p.dx, 0), Offset(p.dx, size.height), gp);
+        }
+      }
+    }
+
+    // 3. Stitches OR live Vector appearance / Wireframe rendering
+    if (wireframeMode) {
+      _paintWireframeObjects(canvas);
+    } else if (simulatorVisible && simulatorTimeline.totalStitches > 0) {
       _paintSimulatedStitches(canvas, simulatorStitchNotifier.value);
     } else if (isVectorMode) {
       _paintVectorObjects(canvas);
@@ -5132,19 +5518,106 @@ class _StudioCanvasPainter extends CustomPainter {
     }
   }
 
+  static StrokeCap _toFlutterCap(VectorStrokeCap cap) => switch (cap) {
+        VectorStrokeCap.butt => StrokeCap.butt,
+        VectorStrokeCap.round => StrokeCap.round,
+        VectorStrokeCap.square => StrokeCap.square,
+      };
+
+  static StrokeJoin _toFlutterJoin(VectorStrokeJoin join) => switch (join) {
+        VectorStrokeJoin.miter => StrokeJoin.miter,
+        VectorStrokeJoin.round => StrokeJoin.round,
+        VectorStrokeJoin.bevel => StrokeJoin.bevel,
+      };
+
+  static BlendMode _toFlutterBlendMode(VectorBlendMode bm) => switch (bm) {
+        VectorBlendMode.normal => BlendMode.srcOver,
+        VectorBlendMode.multiply => BlendMode.multiply,
+        VectorBlendMode.screen => BlendMode.screen,
+        VectorBlendMode.overlay => BlendMode.overlay,
+        VectorBlendMode.darken => BlendMode.darken,
+        VectorBlendMode.lighten => BlendMode.lighten,
+        VectorBlendMode.difference => BlendMode.difference,
+      };
+
+  static Path _buildDashedPath(Path source, List<double> patternPx) {
+    if (patternPx.isEmpty) return source;
+    final out = Path();
+    for (final metric in source.computeMetrics()) {
+      var dist = 0.0;
+      var draw = true;
+      var idx = 0;
+      while (dist < metric.length) {
+        final len = math.max(0.5, patternPx[idx % patternPx.length]);
+        final end = math.min(metric.length, dist + len);
+        if (draw) {
+          out.addPath(metric.extractPath(dist, end), Offset.zero);
+        }
+        dist = end;
+        draw = !draw;
+        idx++;
+      }
+    }
+    return out;
+  }
+
+  static Shader _buildGradientShader(VectorGradient grad, Rect bounds) {
+    final stops = grad.sortedStops;
+    final colors = stops.map((s) => Color(s.argb)).toList(growable: false);
+    final offsets = stops.map((s) => s.offset.clamp(0.0, 1.0)).toList(growable: false);
+    if (grad.type == VectorGradientType.radial) {
+      final cx = bounds.left + bounds.width * grad.centerX;
+      final cy = bounds.top + bounds.height * grad.centerY;
+      final r = math.max(1.0, math.max(bounds.width, bounds.height) * grad.radius);
+      return ui.Gradient.radial(Offset(cx, cy), r, colors, offsets);
+    }
+    final rad = grad.angleDeg * math.pi / 180.0;
+    final dx = math.cos(rad) * bounds.width * 0.5;
+    final dy = math.sin(rad) * bounds.height * 0.5;
+    return ui.Gradient.linear(
+      Offset(bounds.center.dx - dx, bounds.center.dy - dy),
+      Offset(bounds.center.dx + dx, bounds.center.dy + dy),
+      colors,
+      offsets,
+    );
+  }
+
+  void _paintWireframeObjects(Canvas canvas) {
+    final defaultColor =
+        lightFabric ? const Color(0xFF0F172A) : const Color(0xFFE2E8F0);
+    for (final obj in visibleObjects) {
+      final dimmed = isInIsolationMode && !isolatedIds.contains(obj.id);
+      final p = Paint()
+        ..color = (selectedIds.contains(obj.id)
+                ? const Color(0xFF06B6D4)
+                : defaultColor)
+            .withValues(alpha: dimmed ? 0.22 : 0.92)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = selectedIds.contains(obj.id) ? 1.5 : 1.0;
+      for (final poly in obj.polygons) {
+        _drawPolyline(canvas, poly.outer, p, closed: !isOpenPolygon(poly));
+        for (final h in poly.holes) {
+          _drawPolyline(canvas, h.points, p, closed: true);
+        }
+      }
+      final sr = obj.satinRails;
+      if (sr != null) {
+        _drawPolyline(canvas, sr.railA, p, closed: false);
+        _drawPolyline(canvas, sr.railB, p, closed: false);
+      }
+    }
+  }
+
   void _paintVectorObjects(Canvas canvas) {
     final pxPerMm = viewport.pxPerMm;
     for (final obj in visibleObjects) {
+      final item = itemsById[obj.id];
       final fillColor = Color.fromARGB(255, obj.colorR, obj.colorG, obj.colorB);
-      final hasStroke = obj.strokeColorIndex != null && obj.strokeWidthMm > 0.0;
-      final strokePaint = hasStroke
-          ? (Paint()
-            ..color = Color(BrotherPalette.byIndex(obj.strokeColorIndex!).argb)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = math.max(1.0, obj.strokeWidthMm * pxPerMm)
-            ..strokeCap = StrokeCap.round
-            ..strokeJoin = StrokeJoin.round)
-          : null;
+      final isoFactor =
+          isInIsolationMode && !isolatedIds.contains(obj.id) ? 0.22 : 1.0;
+      final objOpacity = ((item?.opacity ?? 1.0) * isoFactor).clamp(0.0, 1.0);
+      final objBlend = item?.blendMode ?? VectorBlendMode.normal;
+      final useLayer = objOpacity < 0.999 || objBlend != VectorBlendMode.normal;
 
       final closedPath = Path()..fillType = PathFillType.evenOdd;
       var hasClosed = false;
@@ -5202,42 +5675,188 @@ class _StudioCanvasPainter extends CustomPainter {
         }
       }
 
-      if (hasClosed) {
-        if (obj.hasFill) {
-          canvas.drawPath(
-            closedPath,
-            Paint()
-              ..color = fillColor
-              ..style = PaintingStyle.fill,
+      if (useLayer) {
+        final layerBounds = (hasClosed
+                ? closedPath.getBounds()
+                : (hasOpen ? openPath.getBounds() : Rect.zero))
+            .inflate(24.0);
+        canvas.saveLayer(
+          layerBounds,
+          Paint()
+            ..color = Color.fromRGBO(0, 0, 0, objOpacity)
+            ..blendMode = _toFlutterBlendMode(objBlend),
+        );
+      }
+
+      void drawStyledStroke(
+        Path path, {
+        required Color color,
+        required double widthMm,
+        required VectorStrokeCap cap,
+        required VectorStrokeJoin join,
+        required VectorStrokeAlign align,
+        required List<double> dashMm,
+        required double entryOpacity,
+        required VectorBlendMode entryBlend,
+        required bool isClosedPath,
+      }) {
+        final screenWidth = math.max(1.0, widthMm * pxPerMm);
+        final dashPx = dashMm.map((d) => math.max(1.0, d * pxPerMm)).toList();
+        final drawPath = dashPx.isEmpty ? path : _buildDashedPath(path, dashPx);
+        final paint = Paint()
+          ..color = color.withValues(alpha: entryOpacity.clamp(0.0, 1.0))
+          ..blendMode = _toFlutterBlendMode(entryBlend)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth =
+              isClosedPath && align != VectorStrokeAlign.center
+                  ? screenWidth * 2.0
+                  : screenWidth
+          ..strokeCap = _toFlutterCap(cap)
+          ..strokeJoin = _toFlutterJoin(join);
+
+        if (isClosedPath && align == VectorStrokeAlign.inside) {
+          canvas.save();
+          canvas.clipPath(path);
+          canvas.drawPath(drawPath, paint);
+          canvas.restore();
+        } else if (isClosedPath && align == VectorStrokeAlign.outside) {
+          canvas.save();
+          final clipOut = Path.combine(
+            PathOperation.difference,
+            Path()..addRect(path.getBounds().inflate(screenWidth * 3.0 + 4.0)),
+            path,
           );
-        }
-        if (strokePaint != null) {
-          canvas.drawPath(closedPath, strokePaint);
+          canvas.clipPath(clipOut);
+          canvas.drawPath(drawPath, paint);
+          canvas.restore();
+        } else {
+          canvas.drawPath(drawPath, paint);
         }
       }
 
-      if (hasOpen) {
-        final op = strokePaint ??
-            (Paint()
-              ..color = fillColor
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = math.max(1.2, 0.4 * pxPerMm)
-              ..strokeCap = StrokeCap.round
-              ..strokeJoin = StrokeJoin.round);
-        canvas.drawPath(openPath, op);
+      final stack = item?.appearanceStack ?? const <AppearanceStackEntry>[];
+      if (stack.isNotEmpty) {
+        final bounds = hasClosed
+            ? closedPath.getBounds()
+            : (hasOpen ? openPath.getBounds() : Rect.zero);
+        for (final entry in stack) {
+          if (!entry.visible) continue;
+          if (entry.kind == AppearanceEntryKind.fill && hasClosed) {
+            final paint = Paint()
+              ..style = PaintingStyle.fill
+              ..blendMode = _toFlutterBlendMode(entry.blendMode);
+            if (entry.gradient != null) {
+              paint
+                ..shader = _buildGradientShader(entry.gradient!, bounds)
+                ..color = Color.fromRGBO(255, 255, 255, entry.opacity);
+            } else {
+              paint.color = Color(entry.colorArgb)
+                  .withValues(alpha: entry.opacity.clamp(0.0, 1.0));
+            }
+            canvas.drawPath(closedPath, paint);
+          } else if (entry.kind == AppearanceEntryKind.stroke) {
+            if (hasClosed) {
+              drawStyledStroke(
+                closedPath,
+                color: Color(entry.colorArgb),
+                widthMm: entry.strokeWidthMm,
+                cap: entry.strokeCap,
+                join: entry.strokeJoin,
+                align: entry.strokeAlign,
+                dashMm: entry.dashPattern,
+                entryOpacity: entry.opacity,
+                entryBlend: entry.blendMode,
+                isClosedPath: true,
+              );
+            }
+            if (hasOpen) {
+              drawStyledStroke(
+                openPath,
+                color: Color(entry.colorArgb),
+                widthMm: entry.strokeWidthMm,
+                cap: entry.strokeCap,
+                join: entry.strokeJoin,
+                align: VectorStrokeAlign.center,
+                dashMm: entry.dashPattern,
+                entryOpacity: entry.opacity,
+                entryBlend: entry.blendMode,
+                isClosedPath: false,
+              );
+            }
+          }
+        }
+      } else {
+        final hasStroke = obj.strokeColorIndex != null && obj.strokeWidthMm > 0.0;
+        final cap = item?.strokeCap ?? VectorStrokeCap.round;
+        final join = item?.strokeJoin ?? VectorStrokeJoin.round;
+        final align = item?.strokeAlign ?? VectorStrokeAlign.center;
+        final dashMm = item?.strokeDashPattern ?? const <double>[];
+        final grad = item?.fillGradient;
+
+        if (hasClosed) {
+          if (obj.hasFill) {
+            final fp = Paint()..style = PaintingStyle.fill;
+            if (grad != null) {
+              fp.shader = _buildGradientShader(grad, closedPath.getBounds());
+            } else {
+              fp.color = fillColor;
+            }
+            canvas.drawPath(closedPath, fp);
+          }
+          if (hasStroke) {
+            drawStyledStroke(
+              closedPath,
+              color: Color(BrotherPalette.byIndex(obj.strokeColorIndex!).argb),
+              widthMm: obj.strokeWidthMm,
+              cap: cap,
+              join: join,
+              align: align,
+              dashMm: dashMm,
+              entryOpacity: 1.0,
+              entryBlend: VectorBlendMode.normal,
+              isClosedPath: true,
+            );
+          }
+        }
+
+        if (hasOpen) {
+          final color = hasStroke
+              ? Color(BrotherPalette.byIndex(obj.strokeColorIndex!).argb)
+              : fillColor;
+          drawStyledStroke(
+            openPath,
+            color: color,
+            widthMm: hasStroke ? obj.strokeWidthMm : 0.4,
+            cap: cap,
+            join: join,
+            align: VectorStrokeAlign.center,
+            dashMm: dashMm,
+            entryOpacity: 1.0,
+            entryBlend: VectorBlendMode.normal,
+            isClosedPath: false,
+          );
+        }
       }
 
       final sr = obj.satinRails;
       if (sr != null) {
-        final rp = strokePaint ??
-            (Paint()
-              ..color = fillColor
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = math.max(1.2, 0.4 * pxPerMm)
-              ..strokeCap = StrokeCap.round
-              ..strokeJoin = StrokeJoin.round);
+        final hasStroke = obj.strokeColorIndex != null && obj.strokeWidthMm > 0.0;
+        final rp = Paint()
+          ..color = hasStroke
+              ? Color(BrotherPalette.byIndex(obj.strokeColorIndex!).argb)
+              : fillColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = hasStroke
+              ? math.max(1.0, obj.strokeWidthMm * pxPerMm)
+              : math.max(1.2, 0.4 * pxPerMm)
+          ..strokeCap = _toFlutterCap(item?.strokeCap ?? VectorStrokeCap.round)
+          ..strokeJoin = _toFlutterJoin(item?.strokeJoin ?? VectorStrokeJoin.round);
         _drawPolyline(canvas, sr.railA, rp, closed: false);
         _drawPolyline(canvas, sr.railB, rp, closed: false);
+      }
+
+      if (useLayer) {
+        canvas.restore();
       }
     }
   }
@@ -6141,4 +6760,202 @@ class _TextComposerDialogState extends State<_TextComposerDialog> {
       ],
     );
   }
+}
+
+/// Interactive floating Navigator Minimap overlay showing hoop outline,
+/// scaled object silhouettes, and draggable viewport rectangle.
+class _NavigatorMinimapCard extends StatelessWidget {
+  const _NavigatorMinimapCard({
+    required this.controller,
+    required this.canvasController,
+    required this.viewport,
+    required this.plotSize,
+    required this.onClose,
+  });
+
+  final StudioController controller;
+  final StudioCanvasController canvasController;
+  final _StudioViewport viewport;
+  final Size plotSize;
+  final VoidCallback onClose;
+
+  static const double _mapW = 144.0;
+  static const double _mapH = 104.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final hw = math.max(10.0, controller.machinePreset.hoopWidthMm);
+    final hh = math.max(10.0, controller.machinePreset.hoopHeightMm);
+    final scale = math.min((_mapW - 16) / (hw * 1.4), (_mapH - 16) / (hh * 1.4));
+
+    void panToLocal(Offset localPos) {
+      final targetHoopX = (localPos.dx - _mapW * 0.5) / math.max(0.01, scale);
+      final targetHoopY = (localPos.dy - _mapH * 0.5) / math.max(0.01, scale);
+      final nextPan = Offset(
+        -targetHoopX * viewport.pxPerMm,
+        -targetHoopY * viewport.pxPerMm,
+      );
+      canvasController.panBy(nextPan - canvasController.panPx);
+    }
+
+    return Material(
+      key: const ValueKey('navigator_minimap_card'),
+      elevation: 4,
+      color: cs.surface.withValues(alpha: 0.94),
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        width: _mapW + 2,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: cs.outlineVariant),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              height: 22,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainer,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(7),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${(canvasController.zoom * 100).round()}%',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: onClose,
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 13,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (d) => panToLocal(d.localPosition),
+              onPanUpdate: (d) => panToLocal(d.localPosition),
+              child: CustomPaint(
+                size: const Size(_mapW, _mapH),
+                painter: _MinimapPainter(
+                  viewport: viewport,
+                  plotSize: plotSize,
+                  objects: controller.visibleTransformedObjects,
+                  hoopWidthMm: hw,
+                  hoopHeightMm: hh,
+                  mapScale: scale,
+                  accentColor: cs.primary,
+                  outlineColor: cs.outline,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MinimapPainter extends CustomPainter {
+  const _MinimapPainter({
+    required this.viewport,
+    required this.plotSize,
+    required this.objects,
+    required this.hoopWidthMm,
+    required this.hoopHeightMm,
+    required this.mapScale,
+    required this.accentColor,
+    required this.outlineColor,
+  });
+
+  final _StudioViewport viewport;
+  final Size plotSize;
+  final List<StudioObject> objects;
+  final double hoopWidthMm;
+  final double hoopHeightMm;
+  final double mapScale;
+  final Color accentColor;
+  final Color outlineColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width * 0.5;
+    final cy = size.height * 0.5;
+
+    final hoopRect = Rect.fromCenter(
+      center: Offset(cx, cy),
+      width: hoopWidthMm * mapScale,
+      height: hoopHeightMm * mapScale,
+    );
+    canvas.drawRect(
+      hoopRect,
+      Paint()
+        ..color = outlineColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
+
+    for (final obj in objects) {
+      final p = Paint()
+        ..color = Color.fromARGB(200, obj.colorR, obj.colorG, obj.colorB)
+        ..style = PaintingStyle.fill;
+      for (final poly in obj.polygons) {
+        if (poly.outer.length < 3 || isOpenPolygon(poly)) continue;
+        final path = Path();
+        for (var i = 0; i < poly.outer.length; i++) {
+          final hx = poly.outer[i].x -
+              viewport.designCenterX +
+              viewport.offsetXMm;
+          final hy = poly.outer[i].y -
+              viewport.designCenterY +
+              viewport.offsetYMm;
+          final sx = cx + hx * mapScale;
+          final sy = cy + hy * mapScale;
+          if (i == 0) {
+            path.moveTo(sx, sy);
+          } else {
+            path.lineTo(sx, sy);
+          }
+        }
+        path.close();
+        canvas.drawPath(path, p);
+      }
+    }
+
+    // Active viewport box
+    final tlMm = viewport.screenToHoopMm(Offset.zero);
+    final brMm = viewport.screenToHoopMm(
+      Offset(plotSize.width, plotSize.height),
+    );
+    final viewRect = Rect.fromLTRB(
+      cx + tlMm.dx * mapScale,
+      cy + tlMm.dy * mapScale,
+      cx + brMm.dx * mapScale,
+      cy + brMm.dy * mapScale,
+    );
+    canvas.drawRect(
+      viewRect,
+      Paint()
+        ..color = accentColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _MinimapPainter old) => true;
 }

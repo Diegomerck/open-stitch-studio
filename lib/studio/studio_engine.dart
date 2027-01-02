@@ -67,6 +67,27 @@ abstract class StudioEngine {
     required double offsetYMm,
   });
 
+  Future<Uint8List> exportVp3({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
+  Future<Uint8List> exportXxx({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
+  Future<Uint8List> exportHus({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
   Future<List<Polygon2D>> booleanPolygons({
     required List<Polygon2D> subject,
     required List<Polygon2D> clip,
@@ -236,6 +257,54 @@ class RustStudioEngine implements StudioEngine {
   }) async {
     await initialize();
     return rust_api.exportExp(
+      plan: plan,
+      label: label,
+      offsetXMm: offsetXMm,
+      offsetYMm: offsetYMm,
+    );
+  }
+
+  @override
+  Future<Uint8List> exportVp3({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    await initialize();
+    return rust_api.exportVp3(
+      plan: plan,
+      label: label,
+      offsetXMm: offsetXMm,
+      offsetYMm: offsetYMm,
+    );
+  }
+
+  @override
+  Future<Uint8List> exportXxx({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    await initialize();
+    return rust_api.exportXxx(
+      plan: plan,
+      label: label,
+      offsetXMm: offsetXMm,
+      offsetYMm: offsetYMm,
+    );
+  }
+
+  @override
+  Future<Uint8List> exportHus({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    await initialize();
+    return rust_api.exportHus(
       plan: plan,
       label: label,
       offsetXMm: offsetXMm,

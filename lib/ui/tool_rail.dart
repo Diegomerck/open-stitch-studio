@@ -154,6 +154,22 @@ class ToolRail extends StatelessWidget {
                   selected: controller.activeTool == StudioTool.drawLine,
                   onTap: () => controller.setActiveTool(StudioTool.drawLine),
                 ),
+                _ToolButton(
+                  key: const ValueKey('tool_draw_arc'),
+                  icon: Icons.architecture_rounded,
+                  badge: 'A',
+                  tooltip: s.toolArcTooltip,
+                  selected: controller.activeTool == StudioTool.drawArc,
+                  onTap: () => controller.setActiveTool(StudioTool.drawArc),
+                ),
+                _ToolButton(
+                  key: const ValueKey('tool_draw_spiral'),
+                  icon: Icons.cyclone_rounded,
+                  badge: 'G',
+                  tooltip: s.toolSpiralTooltip,
+                  selected: controller.activeTool == StudioTool.drawSpiral,
+                  onTap: () => controller.setActiveTool(StudioTool.drawSpiral),
+                ),
               ] else ...[
                 _RailDivider(color: cs.outlineVariant),
                 // Interactive manual digitizing tools

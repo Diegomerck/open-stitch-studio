@@ -23,6 +23,8 @@ pub enum PathfinderOpKind {
     Divide,
     Trim,
     Merge,
+    Crop,
+    Outline,
 }
 
 /// Input layer for multi-layer Pathfinder operations ordered bottom-to-top.
@@ -769,6 +771,69 @@ pub fn pathfinder_polygon_layers(
                 })
                 .collect()
         }
+        PathfinderOpKind::Crop => {
+            if layers.len() < 2 {
+                return Vec::new();
+            }
+            let mask_polys = normalize_polygons(&layers.last().unwrap().polygons);
+            if mask_polys.is_empty() {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            for (idx, layer) in layers[..layers.len() - 1].iter().enumerate() {
+                let subj = normalize_polygons(&layer.polygons);
+                if subj.is_empty() {
+                    continue;
+                }
+                let clipped = intersect_norm_list(&subj, &mask_polys);
+                let polys: Vec<Polygon2D> =
+                    clipped.iter().filter_map(norm_to_polygon).collect();
+                if !polys.is_empty() {
+                    out.push(PathfinderPiece {
+                        source_index: idx as u32,
+                        polygons: polys,
+                    });
+                }
+            }
+            out
+        }
+        PathfinderOpKind::Outline => {
+            let mut out = Vec::new();
+            for (idx, layer) in layers.iter().enumerate() {
+                let mut open_rings: Vec<Polygon2D> = Vec::new();
+                for poly in &layer.polygons {
+                    if poly.outer.len() >= 2 {
+                        let mut ring = poly.outer.clone();
+                        if poly.area_mm2 >= 0.0 && poly.outer.len() >= 3 {
+                            ring.push(poly.outer[0]);
+                        }
+                        open_rings.push(Polygon2D {
+                            outer: ring,
+                            holes: Vec::new(),
+                            area_mm2: -1.0,
+                        });
+                    }
+                    for h in &poly.holes {
+                        if h.points.len() >= 3 {
+                            let mut ring = h.points.clone();
+                            ring.push(h.points[0]);
+                            open_rings.push(Polygon2D {
+                                outer: ring,
+                                holes: Vec::new(),
+                                area_mm2: -1.0,
+                            });
+                        }
+                    }
+                }
+                if !open_rings.is_empty() {
+                    out.push(PathfinderPiece {
+                        source_index: idx as u32,
+                        polygons: open_rings,
+                    });
+                }
+            }
+            out
+        }
     }
 }
 
@@ -951,5 +1016,36 @@ mod tests {
         let b_total: f64 = total_area(&pieces[1].polygons);
         assert!((a_total - 100.0).abs() < 1e-1);
         assert!((b_total - 100.0).abs() < 1e-1);
+    }
+
+    #[test]
+    fn pathfinder_crop_intersects_lower_layers_with_top_mask() {
+        let layers = vec![
+            PathfinderLayerInput {
+                color_key: 1,
+                polygons: vec![rect(0.0, 0.0, 20.0, 10.0)],
+            },
+            PathfinderLayerInput {
+                color_key: 2,
+                polygons: vec![rect(10.0, 0.0, 30.0, 10.0)],
+            },
+        ];
+        let pieces = pathfinder_polygon_layers(&layers, PathfinderOpKind::Crop);
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].source_index, 0);
+        assert!((total_area(&pieces[0].polygons) - 100.0).abs() < 1e-1);
+    }
+
+    #[test]
+    fn pathfinder_outline_emits_open_stroke_polylines() {
+        let layers = vec![PathfinderLayerInput {
+            color_key: 1,
+            polygons: vec![rect(0.0, 0.0, 10.0, 10.0)],
+        }];
+        let pieces = pathfinder_polygon_layers(&layers, PathfinderOpKind::Outline);
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].polygons.len(), 1);
+        assert!(pieces[0].polygons[0].area_mm2 < 0.0);
+        assert_eq!(pieces[0].polygons[0].outer.len(), 5);
     }
 }

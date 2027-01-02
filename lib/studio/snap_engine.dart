@@ -34,7 +34,42 @@ enum SnapKind {
   none,
   grid,
   point,
+  segmentMidpoint,
+  segmentEdge,
+  intersection,
+  guide,
   smartGuide,
+}
+
+/// Line segment candidate in design-millimeter coordinates used for
+/// Snap-to-Segment midpoint and Segment-Intersection snapping.
+class Segment2D {
+  const Segment2D(this.a, this.b);
+
+  final Point2D a;
+  final Point2D b;
+
+  Point2D get midpoint => Point2D(
+        x: (a.x + b.x) * 0.5,
+        y: (a.y + b.y) * 0.5,
+      );
+}
+
+/// Returns the strict/endpoint intersection point of [s1] and [s2], or `null`
+/// if parallel, collinear, or non-intersecting.
+Point2D? segmentIntersection(Segment2D s1, Segment2D s2) {
+  final x1 = s1.a.x, y1 = s1.a.y;
+  final x2 = s1.b.x, y2 = s1.b.y;
+  final x3 = s2.a.x, y3 = s2.a.y;
+  final x4 = s2.b.x, y4 = s2.b.y;
+  final denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4);
+  if (denom.abs() < 1e-9) return null;
+  final t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / denom;
+  final u = -((x1 - x2) * (y1 - y3) - (y1 - y2) * (x1 - x3)) / denom;
+  if (t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0) {
+    return Point2D(x: x1 + t * (x2 - x1), y: y1 + t * (y2 - y1));
+  }
+  return null;
 }
 
 /// Alignment guide line expressed in hoop-millimeter coordinates.
@@ -108,14 +143,18 @@ SnapResult snapDesignPoint({
   required bool snapToGrid,
   required double gridSpacingMm,
   required bool snapToPoints,
+  bool snapToSegments = false,
   bool bypassSnap = false,
   List<Point2D> pointCandidatesDesignMm = const [],
+  List<Segment2D> segmentCandidatesDesignMm = const [],
+  List<({bool isHorizontal, double coordHoopMm})> guideLinesHoopMm = const [],
   double designCenterX = 0.0,
   double designCenterY = 0.0,
   double offsetXMm = 0.0,
   double offsetYMm = 0.0,
 }) {
-  if (bypassSnap || (!snapToGrid && !snapToPoints)) {
+  if (bypassSnap ||
+      (!snapToGrid && !snapToPoints && !snapToSegments && guideLinesHoopMm.isEmpty)) {
     return SnapResult(
       point: rawDesignMm,
       snappedX: false,
@@ -125,9 +164,39 @@ SnapResult snapDesignPoint({
   }
 
   final tolMm = snapToleranceMm(pxPerMm);
+  final tolSq = tolMm * tolMm;
 
+  // 1. Segment intersections (highest geometric precision)
+  if (snapToSegments && segmentCandidatesDesignMm.length >= 2) {
+    Point2D? bestInter;
+    var bestDistSq = tolSq;
+    final limit = math.min(segmentCandidatesDesignMm.length, 64);
+    for (var i = 0; i < limit; i++) {
+      final s1 = segmentCandidatesDesignMm[i];
+      for (var j = i + 1; j < limit; j++) {
+        final inter = segmentIntersection(s1, segmentCandidatesDesignMm[j]);
+        if (inter == null) continue;
+        final dx = inter.x - rawDesignMm.x;
+        final dy = inter.y - rawDesignMm.y;
+        final dSq = dx * dx + dy * dy;
+        if (dSq <= bestDistSq) {
+          bestDistSq = dSq;
+          bestInter = inter;
+        }
+      }
+    }
+    if (bestInter != null) {
+      return SnapResult(
+        point: bestInter,
+        snappedX: true,
+        snappedY: true,
+        kind: SnapKind.intersection,
+      );
+    }
+  }
+
+  // 2. Point / node vertices
   if (snapToPoints && pointCandidatesDesignMm.isNotEmpty) {
-    final tolSq = tolMm * tolMm;
     Point2D? best;
     var bestDistSq = tolSq;
     for (final c in pointCandidatesDesignMm) {
@@ -145,6 +214,100 @@ SnapResult snapDesignPoint({
         snappedX: true,
         snappedY: true,
         kind: SnapKind.point,
+      );
+    }
+  }
+
+  // 3. Segment midpoints
+  if (snapToSegments && segmentCandidatesDesignMm.isNotEmpty) {
+    Point2D? bestMid;
+    var bestDistSq = tolSq;
+    for (final seg in segmentCandidatesDesignMm) {
+      final m = seg.midpoint;
+      final dx = m.x - rawDesignMm.x;
+      final dy = m.y - rawDesignMm.y;
+      final dSq = dx * dx + dy * dy;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        bestMid = m;
+      }
+    }
+    if (bestMid != null) {
+      return SnapResult(
+        point: bestMid,
+        snappedX: true,
+        snappedY: true,
+        kind: SnapKind.segmentMidpoint,
+      );
+    }
+  }
+
+  // 4. Custom ruler guides (independent X/Y snapping)
+  if (guideLinesHoopMm.isNotEmpty) {
+    final hoopX = rawDesignMm.x - designCenterX + offsetXMm;
+    final hoopY = rawDesignMm.y - designCenterY + offsetYMm;
+    var sx = false;
+    var sy = false;
+    var gx = rawDesignMm.x;
+    var gy = rawDesignMm.y;
+    var bestDx = tolMm + 1e-9;
+    var bestDy = tolMm + 1e-9;
+    for (final g in guideLinesHoopMm) {
+      if (g.isHorizontal) {
+        final d = (g.coordHoopMm - hoopY).abs();
+        if (d <= tolMm && d < bestDy) {
+          bestDy = d;
+          gy = g.coordHoopMm - offsetYMm + designCenterY;
+          sy = true;
+        }
+      } else {
+        final d = (g.coordHoopMm - hoopX).abs();
+        if (d <= tolMm && d < bestDx) {
+          bestDx = d;
+          gx = g.coordHoopMm - offsetXMm + designCenterX;
+          sx = true;
+        }
+      }
+    }
+    if (sx || sy) {
+      return SnapResult(
+        point: Point2D(x: gx, y: gy),
+        snappedX: sx,
+        snappedY: sy,
+        kind: SnapKind.guide,
+      );
+    }
+  }
+
+  // 5. Nearest point on segment edges
+  if (snapToSegments && segmentCandidatesDesignMm.isNotEmpty) {
+    Point2D? bestEdge;
+    var bestDistSq = tolSq;
+    for (final seg in segmentCandidatesDesignMm) {
+      final vx = seg.b.x - seg.a.x;
+      final vy = seg.b.y - seg.a.y;
+      final lenSq = vx * vx + vy * vy;
+      if (lenSq <= 1e-9) continue;
+      final t = (((rawDesignMm.x - seg.a.x) * vx +
+                  (rawDesignMm.y - seg.a.y) * vy) /
+              lenSq)
+          .clamp(0.0, 1.0);
+      final px = seg.a.x + vx * t;
+      final py = seg.a.y + vy * t;
+      final dx = px - rawDesignMm.x;
+      final dy = py - rawDesignMm.y;
+      final dSq = dx * dx + dy * dy;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        bestEdge = Point2D(x: px, y: py);
+      }
+    }
+    if (bestEdge != null) {
+      return SnapResult(
+        point: bestEdge,
+        snappedX: true,
+        snappedY: true,
+        kind: SnapKind.segmentEdge,
       );
     }
   }
@@ -192,6 +355,7 @@ SnapResult snapDesignPoint({
   required bool snapToGrid,
   required double gridSpacingMm,
   Point2D? dragOriginCenterHoopMm,
+  List<({bool isHorizontal, double coordHoopMm})> guideLinesHoopMm = const [],
   bool bypassSnap = false,
 }) {
   if (bypassSnap) {
@@ -308,6 +472,25 @@ SnapResult snapDesignPoint({
           endCrossHoopMm: math.max(ox, movingBoundsHoopMm.maxX),
           isHoopCenter: false,
           isOrigin: true,
+        );
+      }
+    }
+
+    // Custom ruler guides
+    for (final g in guideLinesHoopMm) {
+      if (g.isHorizontal) {
+        testY(
+          g.coordHoopMm,
+          startX: -halfHoopW,
+          endX: halfHoopW,
+          isHoopCenter: false,
+        );
+      } else {
+        testX(
+          g.coordHoopMm,
+          startY: -halfHoopH,
+          endY: halfHoopH,
+          isHoopCenter: false,
         );
       }
     }

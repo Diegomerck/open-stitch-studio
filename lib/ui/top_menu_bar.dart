@@ -21,6 +21,7 @@ class TopMenuBar extends StatelessWidget {
     required this.onOpenProject,
     required this.onSaveProject,
     required this.onExportFormat,
+    this.onExportPng,
     this.onExportWorksheet,
     required this.onOpenSettings,
   });
@@ -31,6 +32,7 @@ class TopMenuBar extends StatelessWidget {
   final VoidCallback onOpenProject;
   final VoidCallback onSaveProject;
   final ValueChanged<EmbroideryExportFormat> onExportFormat;
+  final VoidCallback? onExportPng;
   final VoidCallback? onExportWorksheet;
   final VoidCallback onOpenSettings;
 
@@ -386,6 +388,7 @@ class TopMenuBar extends StatelessWidget {
                   canExportSvg: controller.canExportSvg && !controller.isBusy,
                   strings: s,
                   onSelected: onExportFormat,
+                  onExportPng: onExportPng,
                   onExportWorksheet: onExportWorksheet,
                 ),
                 const SizedBox(width: 6),
@@ -672,6 +675,7 @@ class _ExportFormatMenuButton extends StatelessWidget {
     required this.canExportSvg,
     required this.strings,
     required this.onSelected,
+    this.onExportPng,
     this.onExportWorksheet,
   });
 
@@ -679,15 +683,20 @@ class _ExportFormatMenuButton extends StatelessWidget {
   final bool canExportSvg;
   final AppStrings strings;
   final ValueChanged<EmbroideryExportFormat> onSelected;
+  final VoidCallback? onExportPng;
   final VoidCallback? onExportWorksheet;
 
   static const String _worksheetValue = '__worksheet__';
+  static const String _pngValue = '__png__';
 
   String _labelFor(EmbroideryExportFormat format) => switch (format) {
         EmbroideryExportFormat.pes => strings.exportFormatPesLabel,
         EmbroideryExportFormat.dst => strings.exportFormatDstLabel,
         EmbroideryExportFormat.jef => strings.exportFormatJefLabel,
         EmbroideryExportFormat.exp => strings.exportFormatExpLabel,
+        EmbroideryExportFormat.vp3 => strings.exportFormatVp3Label,
+        EmbroideryExportFormat.xxx => strings.exportFormatXxxLabel,
+        EmbroideryExportFormat.hus => strings.exportFormatHusLabel,
         EmbroideryExportFormat.svg => strings.exportFormatSvgLabel,
       };
 
@@ -709,6 +718,8 @@ class _ExportFormatMenuButton extends StatelessWidget {
       onSelected: (value) {
         if (value == _worksheetValue) {
           onExportWorksheet?.call();
+        } else if (value == _pngValue) {
+          onExportPng?.call();
         } else if (value is EmbroideryExportFormat) {
           onSelected(value);
         }
@@ -719,6 +730,9 @@ class _ExportFormatMenuButton extends StatelessWidget {
           EmbroideryExportFormat.dst,
           EmbroideryExportFormat.jef,
           EmbroideryExportFormat.exp,
+          EmbroideryExportFormat.vp3,
+          EmbroideryExportFormat.xxx,
+          EmbroideryExportFormat.hus,
         ])
           PopupMenuItem<Object>(
             value: format,
@@ -761,6 +775,27 @@ class _ExportFormatMenuButton extends StatelessWidget {
             ],
           ),
         ),
+        if (onExportPng != null)
+          PopupMenuItem<Object>(
+            value: _pngValue,
+            enabled: canExportSvg,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.image_outlined,
+                  size: 16,
+                  color: canExportSvg ? cs.primary : cs.outline,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    strings.exportFormatPngLabel,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
         if (onExportWorksheet != null)
           PopupMenuItem<Object>(
             value: _worksheetValue,

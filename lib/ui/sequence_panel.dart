@@ -107,47 +107,36 @@ class _ThreadColorPickerDialogState extends State<_ThreadColorPickerDialog> {
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: SegmentedButton<ThreadBrand>(
-                showSelectedIcon: false,
-                style: SegmentedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  visualDensity: VisualDensity.compact,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final b in ThreadBrand.values) ...[
+                      ChoiceChip(
+                        key: ValueKey('thread_brand_${b.name}'),
+                        showCheckmark: false,
+                        label: Text(
+                          switch (b) {
+                            ThreadBrand.brother => s.threadBrandBrother,
+                            ThreadBrand.madeiraPolyneon => s.threadBrandMadeira,
+                            ThreadBrand.isacord40 => s.threadBrandIsacord,
+                            ThreadBrand.robisonAnton => s.threadBrandRobisonAnton,
+                            ThreadBrand.sulkyRayon40 => s.threadBrandSulky,
+                            ThreadBrand.dmcEmbroidery => s.threadBrandDmc,
+                          },
+                          style: const TextStyle(fontSize: 10.5),
+                        ),
+                        selected: _brand == b,
+                        visualDensity: VisualDensity.compact,
+                        selectedColor: cs.primaryContainer,
+                        onSelected: (v) {
+                          if (v) setState(() => _brand = b);
+                        },
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                  ],
                 ),
-                segments: [
-                  ButtonSegment(
-                    value: ThreadBrand.brother,
-                    label: Text(
-                      s.threadBrandBrother,
-                      key: const ValueKey('thread_brand_brother'),
-                      style: const TextStyle(fontSize: 10.5),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  ButtonSegment(
-                    value: ThreadBrand.madeiraPolyneon,
-                    label: Text(
-                      s.threadBrandMadeira,
-                      key: const ValueKey('thread_brand_madeiraPolyneon'),
-                      style: const TextStyle(fontSize: 10.5),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  ButtonSegment(
-                    value: ThreadBrand.isacord40,
-                    label: Text(
-                      s.threadBrandIsacord,
-                      key: const ValueKey('thread_brand_isacord40'),
-                      style: const TextStyle(fontSize: 10.5),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ],
-                selected: {_brand},
-                onSelectionChanged: (set) => setState(() => _brand = set.first),
               ),
             ),
             Padding(
@@ -206,11 +195,9 @@ class _ThreadColorPickerDialogState extends State<_ThreadColorPickerDialog> {
                                 ? entry.code == widget.currentCode
                                 : entry.brand == ThreadBrand.brother &&
                                     entry.code == '${widget.currentBrotherIndex}');
-                        final prefix = switch (entry.brand) {
-                          ThreadBrand.brother => '#',
-                          ThreadBrand.madeiraPolyneon => 'Madeira ',
-                          ThreadBrand.isacord40 => 'Isacord ',
-                        };
+                        final prefix = entry.brand == ThreadBrand.brother
+                            ? '#'
+                            : '${entry.brand.shortLabel} ';
                         return Tooltip(
                           message:
                               '$prefix${entry.code} · ${entry.name}\n${entry.hex}',
@@ -397,6 +384,9 @@ class SequencePanel extends StatelessWidget {
               ),
             ),
 
+          // Nested Layers panel (Vector mode)
+          if (isVector) _NestedLayersSection(controller: controller, strings: s),
+
           // Reorderable Object Sequence List
           Expanded(
             child: items.isEmpty
@@ -516,13 +506,10 @@ class _SequenceRow extends StatelessWidget {
         StitchType.runningStitch => strings.studioRunningShort,
       };
 
-  String _displayThreadLabel(StudioItem item) => switch (item.threadBrand) {
-        ThreadBrand.brother => '#${item.brotherIndex} ${item.brotherName}',
-        ThreadBrand.madeiraPolyneon =>
-          'Madeira ${item.effectiveThreadCode} · ${item.effectiveThreadName}',
-        ThreadBrand.isacord40 =>
-          'Isacord ${item.effectiveThreadCode} · ${item.effectiveThreadName}',
-      };
+  String _displayThreadLabel(StudioItem item) =>
+      item.threadBrand == ThreadBrand.brother
+          ? '#${item.brotherIndex} ${item.brotherName}'
+          : '${item.threadBrand.shortLabel} ${item.effectiveThreadCode} · ${item.effectiveThreadName}';
 
   @override
   Widget build(BuildContext context) {
@@ -785,6 +772,237 @@ class _MiniIconBtn extends StatelessWidget {
       visualDensity: VisualDensity.compact,
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+    );
+  }
+}
+
+/// Hierarchical Vector-mode nested layers tree with color tags, sublayer
+/// indenting, eye/lock/delete toggles, assign selection, and double-click
+/// Isolation Mode.
+class _NestedLayersSection extends StatelessWidget {
+  const _NestedLayersSection({
+    required this.controller,
+    required this.strings,
+  });
+
+  final StudioController controller;
+  final AppStrings strings;
+
+  List<(StudioLayer, int)> _flattenTree(
+    List<StudioLayer> layers,
+    String? parentId,
+    int depth,
+    Set<String> visited,
+  ) {
+    final out = <(StudioLayer, int)>[];
+    for (final l in layers) {
+      if (l.parentLayerId != parentId) continue;
+      if (!visited.add(l.id)) continue;
+      out.add((l, depth));
+      if (l.expanded) {
+        out.addAll(_flattenTree(layers, l.id, depth + 1, visited));
+      }
+    }
+    return out;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final layers = controller.layers;
+    final rows = _flattenTree(layers, null, 0, <String>{});
+
+    return Container(
+      decoration: BoxDecoration(
+        color: cs.surfaceContainer,
+        border: Border(bottom: BorderSide(color: cs.outlineVariant)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Wrap(
+            spacing: 4,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    key: const ValueKey('layers_add_btn'),
+                    onPressed: () {
+                      final created = controller.createLayer(
+                        name: '${strings.layersDefaultName} ${layers.length + 1}',
+                      );
+                      if (controller.selectedObjectIds.isNotEmpty) {
+                        controller.assignItemsToLayer(
+                          controller.selectedObjectIds,
+                          created.id,
+                        );
+                      }
+                    },
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      minimumSize: Size.zero,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
+                    ),
+                    child: Text(
+                      strings.layersAddButton,
+                      style: const TextStyle(fontSize: 10),
+                    ),
+                  ),
+                  if (layers.isNotEmpty)
+                    TextButton(
+                      key: const ValueKey('layers_add_sublayer_btn'),
+                      onPressed: () {
+                        final parent = layers.last;
+                        controller.createLayer(
+                          name: '${parent.name}.${layers.length + 1}',
+                          parentLayerId: parent.id,
+                        );
+                      },
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                      ),
+                      child: Text(
+                        strings.layersAddSublayerButton,
+                        style: const TextStyle(fontSize: 10),
+                      ),
+                    ),
+                ],
+              ),
+              if (controller.isInIsolationMode)
+                TextButton(
+                  key: const ValueKey('layers_exit_isolation_btn'),
+                  onPressed: controller.exitIsolationMode,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: Size.zero,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 2,
+                    ),
+                  ),
+                  child: Text(
+                    strings.isolationExitButton,
+                    style: TextStyle(fontSize: 10, color: cs.primary),
+                  ),
+                ),
+            ],
+          ),
+          if (rows.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 110),
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: rows.length,
+                itemBuilder: (context, idx) {
+                  final (layer, depth) = rows[idx];
+                  final hasChildren =
+                      layers.any((l) => l.parentLayerId == layer.id);
+                  final isIsolated = controller.isolatedLayerId == layer.id;
+                  return InkWell(
+                    key: ValueKey('layer_row_${layer.id}'),
+                    onDoubleTap: () =>
+                        controller.enterIsolationMode(layerId: layer.id),
+                    child: Container(
+                      padding: EdgeInsets.fromLTRB(
+                        4.0 + depth * 12.0,
+                        2,
+                        2,
+                        2,
+                      ),
+                      color: isIsolated
+                          ? cs.primaryContainer.withValues(alpha: 0.6)
+                          : Colors.transparent,
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 3,
+                            height: 16,
+                            margin: const EdgeInsets.only(right: 4),
+                            decoration: BoxDecoration(
+                              color: Color(layer.colorTagArgb),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                          if (hasChildren)
+                            InkWell(
+                              onTap: () =>
+                                  controller.toggleLayerExpanded(layer.id),
+                              child: Icon(
+                                layer.expanded
+                                    ? Icons.expand_more_rounded
+                                    : Icons.chevron_right_rounded,
+                                size: 14,
+                              ),
+                            )
+                          else
+                            const SizedBox(width: 14),
+                          Expanded(
+                            child: Text(
+                              layer.name,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: isIsolated
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          _MiniIconBtn(
+                            icon: layer.visible
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                            tooltip: layer.visible
+                                ? strings.hideObjectTooltip
+                                : strings.showObjectTooltip,
+                            minWidth: 18,
+                            onPressed: () =>
+                                controller.toggleLayerVisibility(layer.id),
+                          ),
+                          _MiniIconBtn(
+                            icon: layer.locked
+                                ? Icons.lock_rounded
+                                : Icons.lock_open_rounded,
+                            tooltip: layer.locked
+                                ? strings.unlockObjectTooltip
+                                : strings.lockObjectTooltip,
+                            minWidth: 18,
+                            onPressed: () =>
+                                controller.toggleLayerLock(layer.id),
+                          ),
+                          _MiniIconBtn(
+                            icon: Icons.delete_outline_rounded,
+                            tooltip: strings.deleteObjectTooltip,
+                            color: cs.error,
+                            minWidth: 18,
+                            onPressed: () => controller.deleteLayer(layer.id),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
       ),
     );
   }

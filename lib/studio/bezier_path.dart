@@ -603,3 +603,90 @@ StudioBezierPath shearBezierPath(
         .toList(growable: false),
   );
 }
+
+/// Hit-tests cubic Bézier segments in [path], returning the nearest segment
+/// index, parameter `t` in `[0.05, 0.95]`, and projected point within [toleranceMm].
+({int segmentIndex, double t, Point2D projected})? hitTestBezierSegment(
+  StudioBezierPath path,
+  double xMm,
+  double yMm, {
+  required double toleranceMm,
+  int samplesPerSegment = 20,
+}) {
+  final anchors = path.anchors;
+  if (anchors.length < 2 || toleranceMm <= 0) return null;
+  final segCount = path.closed ? anchors.length : anchors.length - 1;
+  final tolSq = toleranceMm * toleranceMm;
+  var bestDistSq = tolSq;
+  ({int segmentIndex, double t, Point2D projected})? best;
+
+  for (var si = 0; si < segCount; si++) {
+    final a = anchors[si];
+    final b = anchors[(si + 1) % anchors.length];
+    final p0 = a.position;
+    final p1 = a.outHandle ?? p0;
+    final p2 = b.inHandle ?? b.position;
+    final p3 = b.position;
+    for (var k = 1; k < samplesPerSegment; k++) {
+      final t = k / samplesPerSegment;
+      final pt = evaluateCubicBezier(p0, p1, p2, p3, t);
+      final dx = pt.x - xMm;
+      final dy = pt.y - yMm;
+      final dSq = dx * dx + dy * dy;
+      if (dSq <= bestDistSq) {
+        bestDistSq = dSq;
+        best = (segmentIndex: si, t: t.clamp(0.05, 0.95), projected: pt);
+      }
+    }
+  }
+  return best;
+}
+
+/// Reshapes cubic Bézier segment [segmentIndex] by dragging the curve point at
+/// parameter [t] by `(dx, dy)` using Bernstein basis weights so the curve bends
+/// directly beneath the cursor. Straight segments initialize handles to 1/3 & 2/3.
+StudioBezierPath dragBezierCurveSegment(
+  StudioBezierPath path, {
+  required int segmentIndex,
+  required double t,
+  required double dx,
+  required double dy,
+}) {
+  final anchors = List<BezierAnchor>.from(path.anchors);
+  final segCount = path.closed ? anchors.length : anchors.length - 1;
+  if (segmentIndex < 0 || segmentIndex >= segCount) return path;
+
+  final nextIdx = (segmentIndex + 1) % anchors.length;
+  final a = anchors[segmentIndex];
+  final b = anchors[nextIdx];
+  final p0 = a.position;
+  final p3 = b.position;
+
+  final p1 = a.outHandle ??
+      Point2D(
+        x: p0.x + (p3.x - p0.x) / 3.0,
+        y: p0.y + (p3.y - p0.y) / 3.0,
+      );
+  final p2 = b.inHandle ??
+      Point2D(
+        x: p0.x + (p3.x - p0.x) * (2.0 / 3.0),
+        y: p0.y + (p3.y - p0.y) * (2.0 / 3.0),
+      );
+
+  final tc = t.clamp(0.1, 0.9);
+  final u = 1.0 - tc;
+  final b1 = 3.0 * u * u * tc;
+  final b2 = 3.0 * u * tc * tc;
+  final denom = b1 * b1 + b2 * b2;
+  if (denom <= 1e-9) return path;
+
+  // Minimum-norm shift for (p1, p2) satisfying b1*dp1 + b2*dp2 = (dx, dy)
+  final k1 = b1 / denom;
+  final k2 = b2 / denom;
+  final newP1 = Point2D(x: p1.x + dx * k1, y: p1.y + dy * k1);
+  final newP2 = Point2D(x: p2.x + dx * k2, y: p2.y + dy * k2);
+
+  anchors[segmentIndex] = a.copyWith(outHandle: newP1);
+  anchors[nextIdx] = b.copyWith(inHandle: newP2);
+  return path.copyWith(anchors: anchors);
+}

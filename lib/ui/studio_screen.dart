@@ -12,10 +12,12 @@ import '../src/rust/geom/boolean.dart';
 import '../studio/autosave_recovery.dart';
 import '../studio/project_tab_manager.dart';
 import '../studio/recent_projects.dart';
+import '../studio/shortcut_registry.dart';
 import '../studio/startup_file_loader.dart';
 import '../studio/studio_controller.dart';
 import '../studio/studio_engine.dart';
 import '../studio/studio_models.dart';
+import '../studio/workspace_layout.dart';
 import 'app_settings.dart';
 import 'desktop_menu_bar.dart';
 import 'inspector_panel.dart';
@@ -88,6 +90,10 @@ class _StudioScreenState extends State<StudioScreen> {
   double _sequenceFraction = 0.42;
   bool _showSequencePanel = true;
   bool _showPropertiesPanel = true;
+  bool _floatingSequence = false;
+  bool _floatingProperties = false;
+  Offset _floatingSeqOffset = const Offset(72, 16);
+  Offset _floatingPropsOffset = const Offset(72, 240);
   String? _lastShownError;
 
   StudioController get _controller => _tabManager.activeTab.controller;
@@ -467,36 +473,85 @@ class _StudioScreenState extends State<StudioScreen> {
         pressed.contains(LogicalKeyboardKey.altLeft) ||
         pressed.contains(LogicalKeyboardKey.altRight);
 
-    if (isCtrl && key == LogicalKeyboardKey.keyZ) {
-      if (isShift) {
-        _controller.redo();
-      } else {
-        _controller.undo();
-      }
+    // Live rebindable shortcut lookup for all 32 StudioShortcutAction entries.
+    final sm = _boundSettings?.shortcuts ?? ShortcutMap.defaults;
+    bool matchAction(StudioShortcutAction action) => sm
+        .bindingFor(action)
+        .matches(key, ctrl: isCtrl, shift: isShift, alt: isAlt);
+
+    if (matchAction(StudioShortcutAction.toggleWireframe)) {
+      _controller.toggleWireframeMode();
       return KeyEventResult.handled;
     }
-    if (isCtrl && key == LogicalKeyboardKey.keyY) {
+    if (matchAction(StudioShortcutAction.redo)) {
       _controller.redo();
       return KeyEventResult.handled;
     }
-    if (isCtrl && key == LogicalKeyboardKey.keyX) {
+    if (matchAction(StudioShortcutAction.undo)) {
+      _controller.undo();
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.cut)) {
       if (_controller.hasUnlockedSelection && !_controller.isBusy) {
         _controller.cutSelectedObjects();
       }
       return KeyEventResult.handled;
     }
-    if (isCtrl && key == LogicalKeyboardKey.keyC) {
+    if (matchAction(StudioShortcutAction.copy)) {
       if (_controller.canCopy && !_controller.isBusy) {
         _controller.copySelectedObjects();
       }
       return KeyEventResult.handled;
     }
-    if (isCtrl && key == LogicalKeyboardKey.keyV) {
+    if (matchAction(StudioShortcutAction.pasteInPlace)) {
       if (_controller.canPaste && !_controller.isBusy) {
-        _controller.pasteFromClipboard(inPlace: isShift);
+        _controller.pasteFromClipboard(inPlace: true);
       }
       return KeyEventResult.handled;
     }
+    if (matchAction(StudioShortcutAction.paste)) {
+      if (_controller.canPaste && !_controller.isBusy) {
+        _controller.pasteFromClipboard(inPlace: false);
+      }
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.transformAgain)) {
+      if (_controller.canTransformAgain && !_controller.isBusy) {
+        _controller.transformAgain();
+      }
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.duplicate)) {
+      if (_controller.hasUnlockedSelection && !_controller.isBusy) {
+        _controller.duplicateSelectedObjects();
+      }
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.selectAll)) {
+      if (_controller.activeItems.isNotEmpty) {
+        _controller.selectAllActiveObjects();
+      }
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.joinPaths)) {
+      if (_controller.canJoinNodes && !_controller.isBusy) {
+        _controller.joinSelectedPathsOrEndpoints();
+      }
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.ungroup)) {
+      if (_controller.canUngroupSelection && !_controller.isBusy) {
+        _controller.ungroupSelectedObjects();
+      }
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.group)) {
+      if (_controller.selectedItems.length >= 2 && !_controller.isBusy) {
+        _controller.groupSelectedObjects();
+      }
+      return KeyEventResult.handled;
+    }
+
     if (isCtrl && key == LogicalKeyboardKey.keyS) {
       if (_controller.canSaveProject && !_controller.isBusy) {
         if (isShift) {
@@ -523,18 +578,6 @@ class _StudioScreenState extends State<StudioScreen> {
       }
       return KeyEventResult.handled;
     }
-    if (isCtrl && isAlt && key == LogicalKeyboardKey.keyD) {
-      if (_controller.canTransformAgain && !_controller.isBusy) {
-        _controller.transformAgain();
-      }
-      return KeyEventResult.handled;
-    }
-    if (isCtrl && key == LogicalKeyboardKey.keyD) {
-      if (_controller.hasUnlockedSelection && !_controller.isBusy) {
-        _controller.duplicateSelectedObjects();
-      }
-      return KeyEventResult.handled;
-    }
     if (isCtrl && key == LogicalKeyboardKey.bracketRight) {
       if (_controller.selectedObjectIds.isNotEmpty && !_controller.isBusy) {
         _controller.arrangeSelectedObjects(
@@ -548,28 +591,6 @@ class _StudioScreenState extends State<StudioScreen> {
         _controller.arrangeSelectedObjects(
           isShift ? ZOrderAction.sendToBack : ZOrderAction.sendBackward,
         );
-      }
-      return KeyEventResult.handled;
-    }
-    if (isCtrl && key == LogicalKeyboardKey.keyA) {
-      if (_controller.activeItems.isNotEmpty) {
-        _controller.selectAllActiveObjects();
-      }
-      return KeyEventResult.handled;
-    }
-    if (isCtrl && key == LogicalKeyboardKey.keyJ) {
-      if (_controller.canJoinNodes && !_controller.isBusy) {
-        _controller.joinSelectedPathsOrEndpoints();
-      }
-      return KeyEventResult.handled;
-    }
-    if (isCtrl && key == LogicalKeyboardKey.keyG) {
-      if (isShift) {
-        if (_controller.canUngroupSelection && !_controller.isBusy) {
-          _controller.ungroupSelectedObjects();
-        }
-      } else if (_controller.selectedItems.length >= 2 && !_controller.isBusy) {
-        _controller.groupSelectedObjects();
       }
       return KeyEventResult.handled;
     }
@@ -606,7 +627,9 @@ class _StudioScreenState extends State<StudioScreen> {
     }
 
     if (key == LogicalKeyboardKey.escape) {
-      if (_controller.isBezierDraft) {
+      if (_controller.isInIsolationMode) {
+        _controller.exitIsolationMode();
+      } else if (_controller.isBezierDraft) {
         _controller.cancelBezierDraft();
       } else if (_controller.isDrawingDraft) {
         _controller.cancelDraft();
@@ -651,25 +674,24 @@ class _StudioScreenState extends State<StudioScreen> {
       return KeyEventResult.handled;
     }
 
-    if (isCtrl) return KeyEventResult.ignored;
-
-    if (key == LogicalKeyboardKey.keyV) {
+    // Rebindable tool actions (placed before isCtrl guard so custom chords work).
+    if (matchAction(StudioShortcutAction.toolSelect)) {
       _controller.setActiveTool(StudioTool.select);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.keyN) {
+    if (matchAction(StudioShortcutAction.toolNodeEdit)) {
       _controller.setActiveTool(StudioTool.nodeEdit);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.keyT) {
+    if (matchAction(StudioShortcutAction.toolText)) {
       _controller.setActiveTool(StudioTool.drawText);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.keyI) {
+    if (matchAction(StudioShortcutAction.toolEyedropper)) {
       _controller.setActiveTool(StudioTool.eyedropper);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.keyK) {
+    if (matchAction(StudioShortcutAction.toolKnife)) {
       if (_controller.workspaceMode != StudioWorkspaceMode.vector) {
         _controller.setWorkspaceMode(StudioWorkspaceMode.vector);
       }
@@ -677,60 +699,74 @@ class _StudioScreenState extends State<StudioScreen> {
       return KeyEventResult.handled;
     }
     if (_controller.workspaceMode == StudioWorkspaceMode.vector) {
-      if (key == LogicalKeyboardKey.keyB) {
+      if (matchAction(StudioShortcutAction.toolBezier)) {
         _controller.setActiveTool(StudioTool.drawBezier);
         return KeyEventResult.handled;
       }
-      if (key == LogicalKeyboardKey.keyD) {
+      if (matchAction(StudioShortcutAction.toolPencil)) {
         _controller.setActiveTool(StudioTool.drawPencil);
         return KeyEventResult.handled;
       }
-      if (key == LogicalKeyboardKey.keyX) {
+      if (matchAction(StudioShortcutAction.toolPathEraser)) {
         _controller.setActiveTool(StudioTool.pathEraser);
         return KeyEventResult.handled;
       }
+      if (matchAction(StudioShortcutAction.toolRect)) {
+        _controller.setActiveTool(StudioTool.drawRect);
+        return KeyEventResult.handled;
+      }
+      if (matchAction(StudioShortcutAction.toolEllipse)) {
+        _controller.setActiveTool(StudioTool.drawEllipse);
+        return KeyEventResult.handled;
+      }
+      if (matchAction(StudioShortcutAction.toolPolygon)) {
+        _controller.setActiveTool(StudioTool.drawPolygon);
+        return KeyEventResult.handled;
+      }
+      if (matchAction(StudioShortcutAction.toolLine)) {
+        _controller.setActiveTool(StudioTool.drawLine);
+        return KeyEventResult.handled;
+      }
+      if (matchAction(StudioShortcutAction.toolArc)) {
+        _controller.setActiveTool(StudioTool.drawArc);
+        return KeyEventResult.handled;
+      }
+      if (matchAction(StudioShortcutAction.toolSpiral)) {
+        _controller.setActiveTool(StudioTool.drawSpiral);
+        return KeyEventResult.handled;
+      }
+    }
+    if (matchAction(StudioShortcutAction.toolEraser)) {
+      _controller.setActiveTool(StudioTool.eraser);
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.toolRunning)) {
+      _controller.setActiveTool(StudioTool.drawRunning);
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.toolSatin)) {
+      _controller.setActiveTool(StudioTool.drawSatin);
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.toolTatami)) {
+      _controller.setActiveTool(StudioTool.drawTatami);
+      return KeyEventResult.handled;
+    }
+    if (matchAction(StudioShortcutAction.toolPan)) {
+      _controller.setActiveTool(StudioTool.pan);
+      return KeyEventResult.handled;
+    }
+
+    if (isCtrl) return KeyEventResult.ignored;
+
+    // Non-rebindable Box Select fallback.
+    if (_controller.workspaceMode == StudioWorkspaceMode.vector) {
       if (key == LogicalKeyboardKey.keyM) {
         _controller.setActiveTool(StudioTool.boxSelect);
         return KeyEventResult.handled;
       }
-      if (key == LogicalKeyboardKey.keyU) {
-        _controller.setActiveTool(StudioTool.drawRect);
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyO) {
-        _controller.setActiveTool(StudioTool.drawEllipse);
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyP) {
-        _controller.setActiveTool(StudioTool.drawPolygon);
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.keyL) {
-        _controller.setActiveTool(StudioTool.drawLine);
-        return KeyEventResult.handled;
-      }
     } else if (key == LogicalKeyboardKey.keyB) {
       _controller.setActiveTool(StudioTool.boxSelect);
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.keyE) {
-      _controller.setActiveTool(StudioTool.eraser);
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.keyR) {
-      _controller.setActiveTool(StudioTool.drawRunning);
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.keyS) {
-      _controller.setActiveTool(StudioTool.drawSatin);
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.keyF) {
-      _controller.setActiveTool(StudioTool.drawTatami);
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.keyH) {
-      _controller.setActiveTool(StudioTool.pan);
       return KeyEventResult.handled;
     }
 
@@ -1022,10 +1058,108 @@ class _StudioScreenState extends State<StudioScreen> {
         EmbroideryExportFormat.dst => s.exportDstDialogTitle,
         EmbroideryExportFormat.jef => s.exportJefDialogTitle,
         EmbroideryExportFormat.exp => s.exportExpDialogTitle,
+        EmbroideryExportFormat.vp3 => s.exportVp3DialogTitle,
+        EmbroideryExportFormat.xxx => s.exportXxxDialogTitle,
+        EmbroideryExportFormat.hus => s.exportHusDialogTitle,
         EmbroideryExportFormat.svg => s.exportSvgDialogTitle,
       };
       final saved = await FilePicker.saveFile(
         dialogTitle: dialogTitle,
+        fileName: fileName,
+        bytes: bytes,
+      );
+      if (saved != null) {
+        _showSnack(s.exportedFileMessage(fileName, bytes.length));
+      }
+    } catch (e) {
+      _showSnack(s.exportFailed(e), isError: true);
+    }
+  }
+
+  Future<void> _exportPng() async {
+    final s = AppSettingsScope.stringsOf(context);
+    var scale = 2.0;
+    var transparentBg = true;
+    var renderStitches = _controller.workspaceMode == StudioWorkspaceMode.stitch &&
+        _controller.canExportStitches;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          key: const ValueKey('export_png_dialog'),
+          title: Text(s.exportPngDialogTitle),
+          content: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 340),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  s.exportPngScaleLabel,
+                  style: const TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 6),
+                SegmentedButton<double>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(value: 1.0, label: Text('1x (72)')),
+                    ButtonSegment(value: 2.0, label: Text('2x (150)')),
+                    ButtonSegment(value: 4.0, label: Text('4x (300)')),
+                  ],
+                  selected: {scale},
+                  onSelectionChanged: (set) =>
+                      setDialogState(() => scale = set.first),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(
+                    s.exportPngTransparentBg,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  value: transparentBg,
+                  onChanged: (v) => setDialogState(() => transparentBg = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(
+                    s.exportPngRenderStitches,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  value: renderStitches,
+                  onChanged: _controller.canExportStitches
+                      ? (v) => setDialogState(() => renderStitches = v)
+                      : null,
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(s.actionCancel),
+            ),
+            FilledButton(
+              key: const ValueKey('export_png_confirm_btn'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(s.exportShort),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final bytes = await _controller.exportPngBytes(
+        scale: scale,
+        transparentBackground: transparentBg,
+        renderStitches: renderStitches,
+      );
+      final fileName = '${_controller.designLabel.toLowerCase()}.png';
+      final saved = await FilePicker.saveFile(
+        dialogTitle: s.exportPngDialogTitle,
         fileName: fileName,
         bytes: bytes,
       );
@@ -1306,9 +1440,69 @@ class _StudioScreenState extends State<StudioScreen> {
     setState(() {
       _showSequencePanel = true;
       _showPropertiesPanel = true;
+      _floatingSequence = false;
+      _floatingProperties = false;
       _sequenceFraction = 0.42;
     });
     _canvasController.fitHoop();
+  }
+
+  void _applyWorkspacePreset(WorkspaceLayoutPreset preset) {
+    setState(() {
+      _showSequencePanel = preset.showSequencePanel;
+      _showPropertiesPanel = preset.showPropertiesPanel;
+      _floatingSequence = preset.floatingSequence;
+      _floatingProperties = preset.floatingProperties;
+      _sequenceFraction = preset.sequenceFraction;
+    });
+    _controller.setNavigatorMinimap(preset.showNavigatorMinimap);
+    _controller.setWorkspaceMode(preset.workspaceMode);
+  }
+
+  Future<void> _saveCurrentWorkspacePreset() async {
+    final settings = AppSettingsScope.of(context);
+    final s = settings.strings;
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.menuSaveWorkspacePreset),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            isDense: true,
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (v) => Navigator.of(ctx).pop(v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(s.actionCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text),
+            child: Text(s.actionSave),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null || name.trim().isEmpty) return;
+    await settings.saveWorkspacePreset(
+      WorkspaceLayoutPreset(
+        id: 'ws_${DateTime.now().millisecondsSinceEpoch}',
+        name: name.trim(),
+        showSequencePanel: _showSequencePanel,
+        showPropertiesPanel: _showPropertiesPanel,
+        showNavigatorMinimap: _controller.showNavigatorMinimap,
+        floatingSequence: _floatingSequence,
+        floatingProperties: _floatingProperties,
+        sequenceFraction: _sequenceFraction,
+        workspaceMode: _controller.workspaceMode,
+      ),
+    );
   }
 
   Future<void> _openSettings() async {
@@ -1362,6 +1556,7 @@ class _StudioScreenState extends State<StudioScreen> {
                   onSaveProjectAs: _saveProjectAs,
                   onImportFile: _importFile,
                   onExportFormat: _exportFormat,
+                  onExportPng: _exportPng,
                   onExportWorksheet: _exportProductionWorksheet,
                   onOpenSettings: _openSettings,
                   onExit: _requestExit,
@@ -1379,6 +1574,20 @@ class _StudioScreenState extends State<StudioScreen> {
                   onTogglePropertiesPanel: () => setState(
                     () => _showPropertiesPanel = !_showPropertiesPanel,
                   ),
+                  floatingSequence: _floatingSequence,
+                  floatingProperties: _floatingProperties,
+                  onToggleFloatSequence: () => setState(() {
+                    _floatingSequence = !_floatingSequence;
+                    if (_floatingSequence) _showSequencePanel = true;
+                  }),
+                  onToggleFloatProperties: () => setState(() {
+                    _floatingProperties = !_floatingProperties;
+                    if (_floatingProperties) _showPropertiesPanel = true;
+                  }),
+                  workspacePresets:
+                      AppSettingsScope.of(context).allWorkspacePresets,
+                  onApplyWorkspacePreset: _applyWorkspacePreset,
+                  onSaveWorkspacePreset: _saveCurrentWorkspacePreset,
                   onResetWorkspaceLayout: _resetWorkspaceLayout,
                   onShowShortcuts: () => showKeyboardShortcutsDialog(context),
                   onShowAbout: () => showAboutStudioDialog(context),
@@ -1422,6 +1631,7 @@ class _StudioScreenState extends State<StudioScreen> {
                   onOpenProject: _openProject,
                   onSaveProject: _saveProject,
                   onExportFormat: _exportFormat,
+                  onExportPng: _exportPng,
                   onExportWorksheet: _exportProductionWorksheet,
                   onOpenSettings: _openSettings,
                 ),
@@ -1445,125 +1655,186 @@ class _StudioScreenState extends State<StudioScreen> {
                               ? (maxW * 0.30).clamp(240.0, 320.0)
                               : 340.0;
 
-                      return Row(
+                      final dockSeq = _showSequencePanel && !_floatingSequence;
+                      final dockProps =
+                          _showPropertiesPanel && !_floatingProperties;
+                      final s = AppSettingsScope.stringsOf(context);
+
+                      return Stack(
                         children: [
-                          // Left Vertical Toolbar (50 px)
-                          ToolRail(
-                            controller: c,
-                            onZoomIn: cc.zoomIn,
-                            onZoomOut: cc.zoomOut,
-                            onFitHoop: cc.fitHoop,
-                            onCenterInHoop: c.centerInHoop,
-                          ),
+                          Row(
+                            children: [
+                              // Left Vertical Toolbar (50 px)
+                              ToolRail(
+                                controller: c,
+                                onZoomIn: cc.zoomIn,
+                                onZoomOut: cc.zoomOut,
+                                onFitHoop: cc.fitHoop,
+                                onCenterInHoop: c.centerInHoop,
+                              ),
 
-                          // Center Infinite Millimeter Hoop Canvas + optional Simulator bar
-                          Expanded(
-                            child: Column(
-                              children: [
-                                Expanded(
-                                  child: StudioCanvas(
-                                    controller: c,
-                                    canvasController: cc,
-                                    onImportFile: _importFile,
-                                    onLoadSample: _loadSample,
-                                    onCanvasPointerDown: () {
-                                      if (_isTextInputFocused()) {
-                                        FocusManager.instance.primaryFocus
-                                            ?.unfocus();
-                                      }
-                                      _shortcutFocusNode.requestFocus();
-                                    },
-                                  ),
-                                ),
-                                if (c.simulatorVisible)
-                                  SimulatorBar(controller: c),
-                              ],
-                            ),
-                          ),
-
-                          // Right Split Panel (responsive width, collapsible)
-                          if (_showSequencePanel || _showPropertiesPanel)
-                            Container(
-                              width: rightPanelWidth,
-                              decoration: BoxDecoration(
-                                border: Border(
-                                  left: BorderSide(color: cs.outlineVariant),
+                              // Center Infinite Millimeter Hoop Canvas + optional Simulator bar
+                              Expanded(
+                                child: Column(
+                                  children: [
+                                    Expanded(
+                                      child: StudioCanvas(
+                                        controller: c,
+                                        canvasController: cc,
+                                        onImportFile: _importFile,
+                                        onLoadSample: _loadSample,
+                                        onCanvasPointerDown: () {
+                                          if (_isTextInputFocused()) {
+                                            FocusManager.instance.primaryFocus
+                                                ?.unfocus();
+                                          }
+                                          _shortcutFocusNode.requestFocus();
+                                        },
+                                      ),
+                                    ),
+                                    if (c.simulatorVisible)
+                                      SimulatorBar(controller: c),
+                                  ],
                                 ),
                               ),
-                              child: !_showPropertiesPanel
-                                  ? SequencePanel(controller: c)
-                                  : !_showSequencePanel
-                                      ? InspectorPanel(controller: c)
-                                      : LayoutBuilder(
-                                          builder: (context, rightConstraints) {
-                                            final totalH =
-                                                rightConstraints.maxHeight;
-                                            final minTop = totalH < 360
-                                                ? totalH * 0.35
-                                                : 140.0;
-                                            final maxTop = totalH < 360
-                                                ? totalH * 0.65
-                                                : (totalH - 180.0)
-                                                    .clamp(minTop, totalH);
-                                            final topH =
-                                                (totalH * _sequenceFraction)
-                                                    .clamp(minTop, maxTop);
 
-                                            return Column(
-                                              children: [
-                                                SizedBox(
-                                                  height: topH,
-                                                  child: SequencePanel(
-                                                    controller: c,
-                                                  ),
-                                                ),
-                                                MouseRegion(
-                                                  cursor: SystemMouseCursors
-                                                      .resizeRow,
-                                                  child: GestureDetector(
-                                                    onVerticalDragUpdate:
-                                                        (details) {
-                                                      if (totalH <= 0) return;
-                                                      setState(() {
-                                                        _sequenceFraction = ((topH +
-                                                                    details
-                                                                        .delta
-                                                                        .dy) /
-                                                                totalH)
-                                                            .clamp(0.22, 0.72);
-                                                      });
-                                                    },
-                                                    child: Container(
-                                                      height: 6,
-                                                      color: cs.outlineVariant
-                                                          .withValues(
-                                                        alpha: 0.45,
+                              // Right Split Panel (responsive width, collapsible)
+                              if (dockSeq || dockProps)
+                                Container(
+                                  width: rightPanelWidth,
+                                  decoration: BoxDecoration(
+                                    border: Border(
+                                      left: BorderSide(color: cs.outlineVariant),
+                                    ),
+                                  ),
+                                  child: !dockProps
+                                      ? SequencePanel(controller: c)
+                                      : !dockSeq
+                                          ? InspectorPanel(controller: c)
+                                          : LayoutBuilder(
+                                              builder:
+                                                  (context, rightConstraints) {
+                                                final totalH =
+                                                    rightConstraints.maxHeight;
+                                                final minTop = totalH < 360
+                                                    ? totalH * 0.35
+                                                    : 140.0;
+                                                final maxTop = totalH < 360
+                                                    ? totalH * 0.65
+                                                    : (totalH - 180.0)
+                                                        .clamp(minTop, totalH);
+                                                final topH =
+                                                    (totalH * _sequenceFraction)
+                                                        .clamp(minTop, maxTop);
+
+                                                return Column(
+                                                  children: [
+                                                    SizedBox(
+                                                      height: topH,
+                                                      child: SequencePanel(
+                                                        controller: c,
                                                       ),
-                                                      alignment:
-                                                          Alignment.center,
-                                                      child: Container(
-                                                        width: 32,
-                                                        height: 2,
-                                                        decoration:
-                                                            BoxDecoration(
-                                                          color: cs.outline,
-                                                          borderRadius:
-                                                              BorderRadius
-                                                                  .circular(1),
+                                                    ),
+                                                    MouseRegion(
+                                                      cursor: SystemMouseCursors
+                                                          .resizeRow,
+                                                      child: GestureDetector(
+                                                        onVerticalDragUpdate:
+                                                            (details) {
+                                                          if (totalH <= 0) {
+                                                            return;
+                                                          }
+                                                          setState(() {
+                                                            _sequenceFraction =
+                                                                ((topH +
+                                                                            details
+                                                                                .delta
+                                                                                .dy) /
+                                                                        totalH)
+                                                                    .clamp(
+                                                              0.22,
+                                                              0.72,
+                                                            );
+                                                          });
+                                                        },
+                                                        child: Container(
+                                                          height: 6,
+                                                          color: cs
+                                                              .outlineVariant
+                                                              .withValues(
+                                                            alpha: 0.45,
+                                                          ),
+                                                          alignment:
+                                                              Alignment.center,
+                                                          child: Container(
+                                                            width: 32,
+                                                            height: 2,
+                                                            decoration:
+                                                                BoxDecoration(
+                                                              color: cs.outline,
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                1,
+                                                              ),
+                                                            ),
+                                                          ),
                                                         ),
                                                       ),
                                                     ),
-                                                  ),
-                                                ),
-                                                Expanded(
-                                                  child: InspectorPanel(
-                                                    controller: c,
-                                                  ),
-                                                ),
-                                              ],
-                                            );
-                                          },
-                                        ),
+                                                    Expanded(
+                                                      child: InspectorPanel(
+                                                        controller: c,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                );
+                                              },
+                                            ),
+                                ),
+                            ],
+                          ),
+                          if (_showSequencePanel && _floatingSequence)
+                            Positioned(
+                              left: _floatingSeqOffset.dx,
+                              top: _floatingSeqOffset.dy,
+                              child: _FloatingPaletteFrame(
+                                title: s.sequenceHeader,
+                                dockTooltip: s.dockPanelTooltip,
+                                width: 270,
+                                height: 260,
+                                onDrag: (d) => setState(
+                                  () => _floatingSeqOffset += d,
+                                ),
+                                onDock: () => setState(
+                                  () => _floatingSequence = false,
+                                ),
+                                onClose: () => setState(
+                                  () => _showSequencePanel = false,
+                                ),
+                                child: SequencePanel(controller: c),
+                              ),
+                            ),
+                          if (_showPropertiesPanel && _floatingProperties)
+                            Positioned(
+                              left: _floatingPropsOffset.dx,
+                              top: _floatingPropsOffset.dy,
+                              child: _FloatingPaletteFrame(
+                                title: s.propertiesHeader,
+                                dockTooltip: s.dockPanelTooltip,
+                                width: 290,
+                                height: 340,
+                                onDrag: (d) => setState(
+                                  () => _floatingPropsOffset += d,
+                                ),
+                                onDock: () => setState(
+                                  () => _floatingProperties = false,
+                                ),
+                                onClose: () => setState(
+                                  () => _showPropertiesPanel = false,
+                                ),
+                                child: InspectorPanel(controller: c),
+                              ),
                             ),
                         ],
                       );
@@ -1580,6 +1851,88 @@ class _StudioScreenState extends State<StudioScreen> {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _FloatingPaletteFrame extends StatelessWidget {
+  const _FloatingPaletteFrame({
+    required this.title,
+    required this.dockTooltip,
+    required this.width,
+    required this.height,
+    required this.onDrag,
+    required this.onDock,
+    required this.onClose,
+    required this.child,
+  });
+
+  final String title;
+  final String dockTooltip;
+  final double width;
+  final double height;
+  final ValueChanged<Offset> onDrag;
+  final VoidCallback onDock;
+  final VoidCallback onClose;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      elevation: 8,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: cs.outline),
+        ),
+        child: Column(
+          children: [
+            GestureDetector(
+              onPanUpdate: (d) => onDrag(d.delta),
+              child: Container(
+                height: 24,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                color: cs.surfaceContainerHighest,
+                child: Row(
+                  children: [
+                    Icon(Icons.drag_indicator_rounded,
+                        size: 14, color: cs.onSurfaceVariant),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Tooltip(
+                      message: dockTooltip,
+                      child: InkWell(
+                        onTap: onDock,
+                        child: const Icon(Icons.dock_rounded, size: 14),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      onTap: onClose,
+                      child: const Icon(Icons.close_rounded, size: 14),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Expanded(child: child),
+          ],
         ),
       ),
     );

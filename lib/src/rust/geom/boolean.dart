@@ -31,7 +31,7 @@ class PathfinderLayerInput {
 }
 
 /// Multi-layer Pathfinder set operation preserving layer attribution.
-enum PathfinderOpKind { divide, trim, merge }
+enum PathfinderOpKind { divide, trim, merge, crop, outline }
 
 /// Resulting piece from a multi-layer Pathfinder operation referencing the
 /// originating input layer (`source_index`).
