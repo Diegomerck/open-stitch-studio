@@ -21,6 +21,7 @@ class TopMenuBar extends StatelessWidget {
     required this.onOpenProject,
     required this.onSaveProject,
     required this.onExportFormat,
+    this.onExportWorksheet,
     required this.onOpenSettings,
   });
 
@@ -30,6 +31,7 @@ class TopMenuBar extends StatelessWidget {
   final VoidCallback onOpenProject;
   final VoidCallback onSaveProject;
   final ValueChanged<EmbroideryExportFormat> onExportFormat;
+  final VoidCallback? onExportWorksheet;
   final VoidCallback onOpenSettings;
 
   static const String _customizeMenuValue = '__customize__';
@@ -384,6 +386,7 @@ class TopMenuBar extends StatelessWidget {
                   canExportSvg: controller.canExportSvg && !controller.isBusy,
                   strings: s,
                   onSelected: onExportFormat,
+                  onExportWorksheet: onExportWorksheet,
                 ),
                 const SizedBox(width: 6),
                 _ToggleIconPill(
@@ -401,6 +404,7 @@ class TopMenuBar extends StatelessWidget {
               children: [
                 _MachinePresetMenuButton(
                   preset: preset,
+                  availablePresets: settings.availableMachinePresets,
                   strings: s,
                   maxLabelWidth: presetMaxWidth,
                   onSelected: (value) {
@@ -668,17 +672,22 @@ class _ExportFormatMenuButton extends StatelessWidget {
     required this.canExportSvg,
     required this.strings,
     required this.onSelected,
+    this.onExportWorksheet,
   });
 
   final bool canExportStitches;
   final bool canExportSvg;
   final AppStrings strings;
   final ValueChanged<EmbroideryExportFormat> onSelected;
+  final VoidCallback? onExportWorksheet;
+
+  static const String _worksheetValue = '__worksheet__';
 
   String _labelFor(EmbroideryExportFormat format) => switch (format) {
         EmbroideryExportFormat.pes => strings.exportFormatPesLabel,
         EmbroideryExportFormat.dst => strings.exportFormatDstLabel,
         EmbroideryExportFormat.jef => strings.exportFormatJefLabel,
+        EmbroideryExportFormat.exp => strings.exportFormatExpLabel,
         EmbroideryExportFormat.svg => strings.exportFormatSvgLabel,
       };
 
@@ -693,17 +702,25 @@ class _ExportFormatMenuButton extends StatelessWidget {
         ? cs.onPrimary
         : cs.onSurface.withValues(alpha: 0.38);
 
-    return PopupMenuButton<EmbroideryExportFormat>(
+    return PopupMenuButton<Object>(
       enabled: enabled,
       tooltip: strings.exportMenuTooltip,
-      onSelected: onSelected,
+      constraints: const BoxConstraints(minWidth: 240, maxWidth: 360),
+      onSelected: (value) {
+        if (value == _worksheetValue) {
+          onExportWorksheet?.call();
+        } else if (value is EmbroideryExportFormat) {
+          onSelected(value);
+        }
+      },
       itemBuilder: (context) => [
         for (final format in const [
           EmbroideryExportFormat.pes,
           EmbroideryExportFormat.dst,
           EmbroideryExportFormat.jef,
+          EmbroideryExportFormat.exp,
         ])
-          PopupMenuItem<EmbroideryExportFormat>(
+          PopupMenuItem<Object>(
             value: format,
             enabled: canExportStitches,
             child: Row(
@@ -714,12 +731,17 @@ class _ExportFormatMenuButton extends StatelessWidget {
                   color: canExportStitches ? cs.primary : cs.outline,
                 ),
                 const SizedBox(width: 8),
-                Text(_labelFor(format)),
+                Flexible(
+                  child: Text(
+                    _labelFor(format),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
           ),
         const PopupMenuDivider(),
-        PopupMenuItem<EmbroideryExportFormat>(
+        PopupMenuItem<Object>(
           value: EmbroideryExportFormat.svg,
           enabled: canExportSvg,
           child: Row(
@@ -730,10 +752,36 @@ class _ExportFormatMenuButton extends StatelessWidget {
                 color: canExportSvg ? cs.primary : cs.outline,
               ),
               const SizedBox(width: 8),
-              Text(_labelFor(EmbroideryExportFormat.svg)),
+              Flexible(
+                child: Text(
+                  _labelFor(EmbroideryExportFormat.svg),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
             ],
           ),
         ),
+        if (onExportWorksheet != null)
+          PopupMenuItem<Object>(
+            value: _worksheetValue,
+            enabled: enabled,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.description_outlined,
+                  size: 16,
+                  color: enabled ? cs.primary : cs.outline,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    strings.exportWorksheetLabel,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
       ],
       child: Material(
         color: bg,
@@ -766,12 +814,14 @@ class _ExportFormatMenuButton extends StatelessWidget {
 class _MachinePresetMenuButton extends StatelessWidget {
   const _MachinePresetMenuButton({
     required this.preset,
+    required this.availablePresets,
     required this.strings,
     required this.onSelected,
     this.maxLabelWidth = 210.0,
   });
 
   final MachinePreset preset;
+  final List<MachinePreset> availablePresets;
   final AppStrings strings;
   final ValueChanged<String> onSelected;
   final double maxLabelWidth;
@@ -783,7 +833,7 @@ class _MachinePresetMenuButton extends StatelessWidget {
       tooltip: strings.machinePresetTitle,
       onSelected: onSelected,
       itemBuilder: (context) => [
-        for (final option in MachinePresets.all)
+        for (final option in availablePresets)
           PopupMenuItem<String>(
             value: option.id,
             child: Row(

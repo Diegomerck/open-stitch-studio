@@ -6,7 +6,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 
 import '../exporters/brother_palette.dart';
+import '../exporters/production_worksheet.dart';
 import '../exporters/thread_charts.dart';
+import '../l10n/app_strings.dart';
 import '../models/machine_preset.dart';
 import '../src/rust/geom/boolean.dart';
 import '../src/rust/model/element.dart';
@@ -137,6 +139,7 @@ class StudioController extends ChangeNotifier {
   int _manualIdCounter = 0;
   int _groupCounter = 0;
   BrotherThreadColor? _customDrawColor;
+  SampledStyle? _sampledStyle;
   int _polygonSides = 5;
   bool _polygonStarMode = false;
   double _starInnerRatio = 0.45;
@@ -388,6 +391,12 @@ class StudioController extends ChangeNotifier {
         ? BrotherPalette.byIndex(58) // Harvest Gold
         : BrotherPalette.byIndex(20); // Black
   }
+
+  SampledStyle? get sampledStyle => _sampledStyle;
+
+  bool get canOffsetSelection => selectedItems.any(
+        (i) => !i.locked && i.baseObject.polygons.isNotEmpty,
+      );
 
   bool get simulatorVisible => _simulatorVisible;
   bool get simulatorPlaying => _simulatorPlaying;
@@ -916,6 +925,7 @@ class StudioController extends ChangeNotifier {
     } else if (mode == StudioWorkspaceMode.stitch &&
         (_activeTool == StudioTool.boxSelect ||
             _activeTool == StudioTool.eraser ||
+            _activeTool == StudioTool.knife ||
             _activeTool == StudioTool.drawBezier ||
             isVectorShapeTool)) {
       _activeTool = StudioTool.select;
@@ -1073,36 +1083,51 @@ class StudioController extends ChangeNotifier {
     if (closed && area < 0.05) return false;
 
     final color = activeDrawColor;
+    final sampled = _sampledStyle;
+    final swatch = sampled?.swatch ?? ThreadSwatch.fromBrother(color);
     final stitchType =
         closed ? StitchType.tatamiFill : StitchType.runningStitch;
+    final baseParams = sampled?.stitchParams ?? defaultStitchParams();
     final params = copyStitchParams(
-      defaultStitchParams(),
-      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+      baseParams,
+      maxStitchLengthMm: math.min(
+        baseParams.maxStitchLengthMm,
+        _machinePreset.maxStitchLengthMm,
+      ),
     );
+    final effectiveHasFill = closed ? (sampled?.hasFill ?? true) : false;
+    final effectiveStrokeIdx =
+        closed ? sampled?.strokeColorIndex : (sampled?.strokeColorIndex ?? swatch.brotherFallbackIndex);
+    final effectiveStrokeWidth =
+        closed ? (sampled?.strokeWidthMm ?? 0.0) : (sampled?.strokeWidthMm ?? 0.6);
     final newObj = StudioObject(
       id: 'manual_${++_manualIdCounter}',
-      brotherIndex: color.index,
-      brotherName: color.name,
-      colorR: color.r,
-      colorG: color.g,
-      colorB: color.b,
+      brotherIndex: swatch.brotherFallbackIndex,
+      brotherName: swatch.name,
+      colorR: swatch.r,
+      colorG: swatch.g,
+      colorB: swatch.b,
       visible: true,
-      isDarkOutline: color.index == 20 && !closed,
+      isDarkOutline: swatch.brotherFallbackIndex == 20 && !closed,
       stitchType: stitchType,
       polygons: [
         Polygon2D(outer: flattened, holes: const [], areaMm2: area),
       ],
       params: params,
-      hasFill: closed,
-      strokeColorIndex: closed ? null : color.index,
-      strokeWidthMm: closed ? 0.0 : 0.6,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
     );
     final newItem = StudioItem(
       baseObject: newObj,
       bezierPath: basePath,
-      hasFill: closed,
-      strokeColorIndex: closed ? null : color.index,
-      strokeWidthMm: closed ? 0.0 : 0.6,
+      threadBrand: swatch.brand,
+      threadCode: swatch.code,
+      threadName: swatch.name,
+      fabricPresetId: sampled?.fabricPresetId ?? _activeFabricPresetId,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
     );
 
     _pushUndo();
@@ -1233,28 +1258,51 @@ class StudioController extends ChangeNotifier {
     }
 
     final color = activeDrawColor;
+    final sampled = _sampledStyle;
+    final swatch = sampled?.swatch ?? ThreadSwatch.fromBrother(color);
+    final baseParams = sampled?.stitchParams ?? defaultStitchParams();
     final params = copyStitchParams(
-      defaultStitchParams(),
-      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+      baseParams,
+      maxStitchLengthMm: math.min(
+        baseParams.maxStitchLengthMm,
+        _machinePreset.maxStitchLengthMm,
+      ),
     );
+    final isFillTool = stitchType == StitchType.tatamiFill ||
+        stitchType == StitchType.tatamiWithOutline;
+    final effectiveHasFill = isFillTool ? (sampled?.hasFill ?? true) : false;
+    final effectiveStrokeIdx = isFillTool
+        ? sampled?.strokeColorIndex
+        : (sampled?.strokeColorIndex ?? swatch.brotherFallbackIndex);
+    final effectiveStrokeWidth = isFillTool
+        ? (sampled?.strokeWidthMm ?? 0.0)
+        : ((sampled?.strokeWidthMm ?? 0.0) > 0 ? sampled!.strokeWidthMm : 0.6);
     final newObj = StudioObject(
       id: 'manual_${++_manualIdCounter}',
-      brotherIndex: color.index,
-      brotherName: color.name,
-      colorR: color.r,
-      colorG: color.g,
-      colorB: color.b,
+      brotherIndex: swatch.brotherFallbackIndex,
+      brotherName: swatch.name,
+      colorR: swatch.r,
+      colorG: swatch.g,
+      colorB: swatch.b,
       visible: true,
-      isDarkOutline: color.index == 20 && stitchType != StitchType.tatamiFill,
+      isDarkOutline: swatch.brotherFallbackIndex == 20 &&
+          stitchType != StitchType.tatamiFill,
       stitchType: stitchType,
       polygons: [polygon],
       params: params,
-      hasFill: stitchType == StitchType.tatamiFill ||
-          stitchType == StitchType.tatamiWithOutline,
-      strokeColorIndex: stitchType == StitchType.tatamiFill
-          ? null
-          : color.index,
-      strokeWidthMm: stitchType == StitchType.tatamiFill ? 0.0 : 0.6,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
+    );
+    final newItem = StudioItem(
+      baseObject: newObj,
+      threadBrand: swatch.brand,
+      threadCode: swatch.code,
+      threadName: swatch.name,
+      fabricPresetId: sampled?.fabricPresetId ?? _activeFabricPresetId,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
     );
 
     _pushUndo();
@@ -1269,11 +1317,11 @@ class StudioController extends ChangeNotifier {
       _rotationDeg = 0.0;
       _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
       _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
-      _items = [StudioItem(baseObject: newObj)];
+      _items = [newItem];
     } else {
       final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
       final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
-      _items = [..._items, StudioItem(baseObject: newObj)];
+      _items = [..._items, newItem];
       _rebuildTransformedObjects();
       final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
       final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
@@ -1320,26 +1368,51 @@ class StudioController extends ChangeNotifier {
     if (area < 0.05) return false;
 
     final color = activeDrawColor;
+    final sampled = _sampledStyle;
+    final swatch = sampled?.swatch ?? ThreadSwatch.fromBrother(color);
+    final baseParams = sampled?.stitchParams ?? defaultStitchParams();
     final params = copyStitchParams(
-      defaultStitchParams(),
-      maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+      baseParams,
+      maxStitchLengthMm: math.min(
+        baseParams.maxStitchLengthMm,
+        _machinePreset.maxStitchLengthMm,
+      ),
     );
+    final effectiveHasFill = sampled?.hasFill ?? true;
+    final effectiveStrokeIdx = sampled?.strokeColorIndex;
+    final effectiveStrokeWidth = sampled?.strokeWidthMm ?? 0.0;
+    final effectiveStitchType = sampled != null &&
+            (sampled.stitchType == StitchType.tatamiFill ||
+                sampled.stitchType == StitchType.tatamiWithOutline)
+        ? sampled.stitchType
+        : StitchType.tatamiFill;
     final newObj = StudioObject(
       id: 'manual_${++_manualIdCounter}',
-      brotherIndex: color.index,
-      brotherName: color.name,
-      colorR: color.r,
-      colorG: color.g,
-      colorB: color.b,
+      brotherIndex: swatch.brotherFallbackIndex,
+      brotherName: swatch.name,
+      colorR: swatch.r,
+      colorG: swatch.g,
+      colorB: swatch.b,
       visible: true,
       isDarkOutline: false,
-      stitchType: StitchType.tatamiFill,
+      stitchType: effectiveStitchType,
       polygons: [
         Polygon2D(outer: basePts, holes: const [], areaMm2: area),
       ],
       params: params,
-      hasFill: true,
-      strokeWidthMm: 0.0,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
+    );
+    final newItem = StudioItem(
+      baseObject: newObj,
+      threadBrand: swatch.brand,
+      threadCode: swatch.code,
+      threadName: swatch.name,
+      fabricPresetId: sampled?.fabricPresetId ?? _activeFabricPresetId,
+      hasFill: effectiveHasFill,
+      strokeColorIndex: effectiveStrokeIdx,
+      strokeWidthMm: effectiveStrokeWidth,
     );
 
     _pushUndo();
@@ -1354,11 +1427,11 @@ class StudioController extends ChangeNotifier {
       _rotationDeg = 0.0;
       _offsetXMm = _baseCenterX.clamp(-200.0, 200.0);
       _offsetYMm = _baseCenterY.clamp(-200.0, 200.0);
-      _items = [StudioItem(baseObject: newObj)];
+      _items = [newItem];
     } else {
       final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
       final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
-      _items = [..._items, StudioItem(baseObject: newObj)];
+      _items = [..._items, newItem];
       _rebuildTransformedObjects();
       final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
       final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
@@ -1370,6 +1443,327 @@ class StudioController extends ChangeNotifier {
     _selectedNodeHandle = null;
     _scheduleRegenerate(immediate: true);
     return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase 10A (v0.10.0): Eyedropper (I) & Offset Path
+  // ---------------------------------------------------------------------------
+
+  /// Samples fill/stroke color and stitch properties from [sourceObjectId],
+  /// stores them for the next drawn shape, and applies them to all unlocked
+  /// currently selected objects (if any).
+  EyedropperSampleResult? sampleFromObject(String sourceObjectId) {
+    StudioItem? source;
+    for (final item in _items) {
+      if (!item.excluded && item.id == sourceObjectId) {
+        source = item;
+        break;
+      }
+    }
+    if (source == null) return null;
+
+    final style = SampledStyle(
+      swatch: source.threadSwatch,
+      hasFill: source.hasFill,
+      strokeColorIndex: source.strokeColorIndex,
+      strokeWidthMm: source.strokeWidthMm,
+      stitchType: source.stitchType,
+      stitchParams: source.baseObject.params,
+      fabricPresetId: source.fabricPresetId,
+    );
+    _sampledStyle = style;
+    _customDrawColor = BrotherPalette.byIndex(source.brotherIndex);
+
+    final targets = selectedItems
+        .where((i) => !i.locked)
+        .toList(growable: false);
+    if (targets.isEmpty) {
+      _safeNotify();
+      return EyedropperSampleResult(
+        sourceObjectId: source.id,
+        style: style,
+        appliedCount: 0,
+      );
+    }
+
+    final targetIds = targets.map((i) => i.id).toSet();
+    final sourceClosed =
+        source.baseObject.polygons.any((p) => !isOpenPolygon(p));
+
+    _pushUndo();
+    _items = _items.map((item) {
+      if (!targetIds.contains(item.id)) return item;
+      final targetClosed =
+          item.baseObject.polygons.any((p) => !isOpenPolygon(p));
+      final copyStitchType =
+          _workspaceMode == StudioWorkspaceMode.stitch ||
+              sourceClosed == targetClosed;
+      return item.copyWith(
+        threadBrand: style.swatch.brand,
+        threadCode: style.swatch.code,
+        threadName: style.swatch.name,
+        fabricPresetId: style.fabricPresetId,
+        hasFill: style.hasFill,
+        strokeColorIndex: style.strokeColorIndex,
+        strokeWidthMm: style.strokeWidthMm,
+        baseObject: copyStudioObject(
+          item.baseObject,
+          brotherIndex: style.swatch.brotherFallbackIndex,
+          brotherName: style.swatch.name,
+          colorR: style.swatch.r,
+          colorG: style.swatch.g,
+          colorB: style.swatch.b,
+          hasFill: style.hasFill,
+          strokeColorIndex: style.strokeColorIndex,
+          strokeWidthMm: style.strokeWidthMm,
+          stitchType: copyStitchType ? style.stitchType : item.stitchType,
+          params: style.stitchParams,
+        ),
+      );
+    }).toList();
+    _syncActiveColorwayFromItems();
+    _scheduleRegenerate(immediate: true);
+
+    return EyedropperSampleResult(
+      sourceObjectId: source.id,
+      style: style,
+      appliedCount: targets.length,
+    );
+  }
+
+  /// Offsets unlocked selected objects outward (`deltaMm > 0`) or inward
+  /// (`deltaMm < 0`) via Rust `cavalier_contours`. Returns the number of
+  /// offset shapes created/updated.
+  Future<int> offsetSelectedObjects({
+    required double deltaMm,
+    bool keepOriginal = true,
+  }) async {
+    if (deltaMm.abs() < 0.01) return 0;
+    final targets = _items
+        .where(
+          (i) =>
+              !i.excluded &&
+              !i.locked &&
+              _selectedObjectIds.contains(i.id) &&
+              i.baseObject.polygons.isNotEmpty,
+        )
+        .toList(growable: false);
+    if (targets.isEmpty) return 0;
+
+    final sx = _baseWidthMm > 1e-4 ? _targetWidthMm / _baseWidthMm : 1.0;
+    final sy = _baseHeightMm > 1e-4 ? _targetHeightMm / _baseHeightMm : 1.0;
+    final avgScale = ((sx + sy) * 0.5).abs();
+    final baseDelta = deltaMm / math.max(1e-4, avgScale);
+
+    final results = <String, List<Polygon2D>>{};
+    try {
+      for (final item in targets) {
+        final offsetPolys = await engine.offsetPolygons(
+          polygons: item.baseObject.polygons,
+          deltaMm: baseDelta,
+        );
+        if (_disposed) return 0;
+        if (offsetPolys.isNotEmpty) {
+          results[item.id] = offsetPolys;
+        }
+      }
+      if (results.isEmpty) return 0;
+
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+      _pushUndo();
+      final newSelectedIds = <String>{};
+      final nextItems = <StudioItem>[];
+
+      for (final item in _items) {
+        final offsetPolys = results[item.id];
+        if (offsetPolys == null) {
+          nextItems.add(item);
+          continue;
+        }
+        final nextStitchType = item.stitchType == StitchType.runningStitch
+            ? StitchType.tatamiFill
+            : item.stitchType;
+        if (keepOriginal) {
+          final newId = 'manual_${++_manualIdCounter}';
+          final created = item.copyWith(
+            baseObject: copyStudioObject(
+              item.baseObject,
+              id: newId,
+              stitchType: nextStitchType,
+              polygons: offsetPolys,
+              satinRails: null,
+              hasFill: true,
+            ),
+            bezierPath: null,
+            textMeta: null,
+            hasFill: true,
+            locked: false,
+            excluded: false,
+          );
+          nextItems.add(item);
+          nextItems.add(created);
+          newSelectedIds.add(newId);
+        } else {
+          final replaced = item.copyWith(
+            baseObject: copyStudioObject(
+              item.baseObject,
+              stitchType: nextStitchType,
+              polygons: offsetPolys,
+              satinRails: null,
+              hasFill: true,
+            ),
+            bezierPath: null,
+            textMeta: null,
+            hasFill: true,
+          );
+          nextItems.add(replaced);
+          newSelectedIds.add(item.id);
+        }
+      }
+
+      _items = nextItems;
+      _selectedObjectIds = newSelectedIds;
+      _selectedNodeHandle = null;
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      _scheduleRegenerate(immediate: true);
+      return results.length;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return 0;
+    }
+  }
+
+  /// Cuts unlocked target objects along `startDesignMm -> endDesignMm` via Rust.
+  /// If objects are selected, only unlocked selected items are tested;
+  /// otherwise all visible unlocked items are tested.
+  /// Returns the number of resulting pieces when at least one object was cut.
+  Future<int> applyKnifeCut(
+    Point2D startDesignMm,
+    Point2D endDesignMm,
+  ) async {
+    final dx = endDesignMm.x - startDesignMm.x;
+    final dy = endDesignMm.y - startDesignMm.y;
+    if (math.sqrt(dx * dx + dy * dy) < 0.5) return 0;
+
+    final targets = (_selectedObjectIds.isNotEmpty
+            ? _items.where(
+                (i) =>
+                    !i.excluded &&
+                    !i.locked &&
+                    i.visible &&
+                    _selectedObjectIds.contains(i.id) &&
+                    i.baseObject.polygons.isNotEmpty,
+              )
+            : _items.where(
+                (i) =>
+                    !i.excluded &&
+                    !i.locked &&
+                    i.visible &&
+                    i.baseObject.polygons.isNotEmpty,
+              ))
+        .toList(growable: false);
+    if (targets.isEmpty) return 0;
+
+    final hasExisting = _items.isNotEmpty;
+    final sx = hasExisting && _baseWidthMm > 1e-4
+        ? _targetWidthMm / _baseWidthMm
+        : 1.0;
+    final sy = hasExisting && _baseHeightMm > 1e-4
+        ? _targetHeightMm / _baseHeightMm
+        : 1.0;
+    final baseStart = hasExisting
+        ? inverseTransformPoint(
+            startDesignMm,
+            centerX: _baseCenterX,
+            centerY: _baseCenterY,
+            scaleX: sx,
+            scaleY: sy,
+            rotationDeg: _rotationDeg,
+          )
+        : startDesignMm;
+    final baseEnd = hasExisting
+        ? inverseTransformPoint(
+            endDesignMm,
+            centerX: _baseCenterX,
+            centerY: _baseCenterY,
+            scaleX: sx,
+            scaleY: sy,
+            rotationDeg: _rotationDeg,
+          )
+        : endDesignMm;
+
+    final cutResults = <String, List<List<Polygon2D>>>{};
+    try {
+      for (final item in targets) {
+        final groups = await engine.knifeCutPolygons(
+          polygons: item.baseObject.polygons,
+          cutStart: baseStart,
+          cutEnd: baseEnd,
+        );
+        if (_disposed) return 0;
+        if (groups.isNotEmpty) {
+          cutResults[item.id] = groups;
+        }
+      }
+      if (cutResults.isEmpty) return 0;
+
+      final oldCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final oldCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+
+      _pushUndo();
+      final nextItems = <StudioItem>[];
+      final newSelectedIds = <String>{};
+      var piecesCreated = 0;
+
+      for (final item in _items) {
+        final groups = cutResults[item.id];
+        if (groups == null) {
+          nextItems.add(item);
+          continue;
+        }
+        for (final group in groups) {
+          final newId = 'manual_${++_manualIdCounter}';
+          final piece = item.copyWith(
+            baseObject: copyStudioObject(
+              item.baseObject,
+              id: newId,
+              polygons: group,
+              satinRails: null,
+            ),
+            bezierPath: null,
+            textMeta: null,
+            groupId: null,
+            locked: false,
+            excluded: false,
+          );
+          nextItems.add(piece);
+          newSelectedIds.add(newId);
+          piecesCreated++;
+        }
+      }
+
+      _items = nextItems;
+      _selectedObjectIds = newSelectedIds;
+      _selectedNodeHandle = null;
+      _rebuildTransformedObjects();
+      final newCx = (_activeBounds.minX + _activeBounds.maxX) * 0.5;
+      final newCy = (_activeBounds.minY + _activeBounds.maxY) * 0.5;
+      _offsetXMm = (_offsetXMm + (newCx - oldCx)).clamp(-200.0, 200.0);
+      _offsetYMm = (_offsetYMm + (newCy - oldCy)).clamp(-200.0, 200.0);
+      _scheduleRegenerate(immediate: true);
+      return piecesCreated;
+    } catch (e) {
+      _lastError = e.toString();
+      _safeNotify();
+      return 0;
+    }
   }
 
   /// Combines 2+ unlocked selected closed-polygon items using the Rust
@@ -2751,19 +3145,24 @@ class StudioController extends ChangeNotifier {
       if (_disposed || polys.isEmpty) return false;
 
       final color = activeDrawColor;
-      final swatch = _activeThreadBrand == ThreadBrand.brother
-          ? ThreadSwatch.fromBrother(color)
-          : ThreadCharts.findNearest(
-              _activeThreadBrand,
-              color.r,
-              color.g,
-              color.b,
-            );
+      final sampled = _sampledStyle;
+      final swatch = sampled?.swatch ??
+          (_activeThreadBrand == ThreadBrand.brother
+              ? ThreadSwatch.fromBrother(color)
+              : ThreadCharts.findNearest(
+                  _activeThreadBrand,
+                  color.r,
+                  color.g,
+                  color.b,
+                ));
       var params = copyStitchParams(
-        defaultStitchParams(),
-        maxStitchLengthMm: math.min(3.0, _machinePreset.maxStitchLengthMm),
+        sampled?.stitchParams ?? defaultStitchParams(),
+        maxStitchLengthMm: math.min(
+          sampled?.stitchParams.maxStitchLengthMm ?? 3.0,
+          _machinePreset.maxStitchLengthMm,
+        ),
       );
-      if (_activeFabricPresetId != null) {
+      if (sampled == null && _activeFabricPresetId != null) {
         params = FabricPresets.byId(_activeFabricPresetId!).applyToParams(params);
       }
 
@@ -2779,8 +3178,9 @@ class StudioController extends ChangeNotifier {
         stitchType: StitchType.tatamiFill,
         polygons: polys,
         params: params,
-        hasFill: true,
-        strokeWidthMm: 0.0,
+        hasFill: sampled?.hasFill ?? true,
+        strokeColorIndex: sampled?.strokeColorIndex,
+        strokeWidthMm: sampled?.strokeWidthMm ?? 0.0,
       );
       final newItem = StudioItem(
         baseObject: newObj,
@@ -2788,9 +3188,10 @@ class StudioController extends ChangeNotifier {
         threadBrand: swatch.brand,
         threadCode: swatch.code,
         threadName: swatch.name,
-        fabricPresetId: _activeFabricPresetId,
-        hasFill: true,
-        strokeWidthMm: 0.0,
+        fabricPresetId: sampled?.fabricPresetId ?? _activeFabricPresetId,
+        hasFill: sampled?.hasFill ?? true,
+        strokeColorIndex: sampled?.strokeColorIndex,
+        strokeWidthMm: sampled?.strokeWidthMm ?? 0.0,
       );
 
       _pushUndo();
@@ -3821,6 +4222,19 @@ class StudioController extends ChangeNotifier {
     );
   }
 
+  Future<Uint8List> exportExpBytes() async {
+    final plan = _stitchPlan;
+    if (plan == null || plan.totalStitches == 0) {
+      throw StateError('No stitches generated to export.');
+    }
+    return engine.exportExp(
+      plan: plan,
+      label: _designLabel,
+      offsetXMm: _offsetXMm,
+      offsetYMm: _offsetYMm,
+    );
+  }
+
   Future<String> exportSvgText() async {
     final objs = visibleTransformedObjects;
     if (objs.isEmpty) {
@@ -3839,8 +4253,103 @@ class StudioController extends ChangeNotifier {
       EmbroideryExportFormat.pes => exportPesBytes(),
       EmbroideryExportFormat.dst => exportDstBytes(),
       EmbroideryExportFormat.jef => exportJefBytes(),
+      EmbroideryExportFormat.exp => exportExpBytes(),
       EmbroideryExportFormat.svg => exportSvgBytes(),
     };
+  }
+
+  /// Generates a standalone printable HTML Production Worksheet (ready for
+  /// Print / Save as PDF) with inline SVG preview, hoop/stitch stats, run time
+  /// estimate, and ordered thread sequence table.
+  Future<String> exportProductionWorksheetHtml({
+    required AppStrings strings,
+    int stitchesPerMinute = 650,
+    DateTime? now,
+  }) async {
+    if (!canExportStitches && !canExportSvg) {
+      throw StateError('No stitches or vector shapes available for worksheet.');
+    }
+    final previewSvg = visibleTransformedObjects.isNotEmpty
+        ? await exportSvgText()
+        : '';
+    final plan = _stitchPlan;
+    final itemsById = <String, StudioItem>{
+      for (final i in _items) i.id: i,
+    };
+
+    String hexOf(int r, int g, int b) {
+      String h(int v) =>
+          (v & 0xFF).toRadixString(16).padLeft(2, '0').toUpperCase();
+      return '#${h(r)}${h(g)}${h(b)}';
+    }
+
+    String brandDisplay(ThreadBrand brand) => switch (brand) {
+          ThreadBrand.brother => 'Brother',
+          ThreadBrand.madeiraPolyneon => 'Madeira Polyneon',
+          ThreadBrand.isacord40 => 'Isacord 40',
+        };
+
+    final stops = <WorksheetColorStop>[];
+    if (plan != null && plan.blocks.isNotEmpty) {
+      for (var i = 0; i < plan.blocks.length; i++) {
+        final b = plan.blocks[i];
+        StudioItem? matched;
+        for (final oid in b.objectIds) {
+          final found = itemsById[oid];
+          if (found != null) {
+            matched = found;
+            break;
+          }
+        }
+        final brandLabel = matched != null
+            ? brandDisplay(matched.threadBrand)
+            : 'Brother';
+        final code = matched != null
+            ? matched.effectiveThreadCode
+            : '${b.brotherIndex}';
+        final name = matched != null
+            ? matched.effectiveThreadName
+            : b.brotherName;
+        stops.add(
+          WorksheetColorStop(
+            stopNumber: i + 1,
+            brandLabel: brandLabel,
+            threadCode: code,
+            threadName: name,
+            hexColor: hexOf(b.colorR, b.colorG, b.colorB),
+            stitchCount: b.stitchCount,
+            jumpCount: b.jumpCount,
+            trimCount: b.trimCount,
+          ),
+        );
+      }
+    }
+
+    final fileName = _sourceFileName?.trim().isNotEmpty == true
+        ? _sourceFileName!.trim()
+        : '${_designLabel.toLowerCase()}.ostitch';
+    final timestamp = (now ?? DateTime.now()).toIso8601String();
+
+    return buildProductionWorksheetHtml(
+      ProductionWorksheetData(
+        designLabel: _designLabel,
+        fileName: fileName,
+        hoopName: strings.machinePresetDisplayName(_machinePreset),
+        hoopWidthMm: _machinePreset.hoopWidthMm,
+        hoopHeightMm: _machinePreset.hoopHeightMm,
+        designWidthMm: effectiveWidthMm,
+        designHeightMm: effectiveHeightMm,
+        exceedsHoop: exceedsHoop,
+        totalStitches: plan?.totalStitches ?? 0,
+        totalJumps: plan?.totalJumps ?? 0,
+        totalTrims: plan?.totalTrims ?? 0,
+        stitchesPerMinute: stitchesPerMinute,
+        colorStops: stops,
+        previewSvg: previewSvg,
+        generatedAtIso: timestamp,
+        strings: strings,
+      ),
+    );
   }
 
   /// Builds a versioned `.ostitch` snapshot of the current studio project.

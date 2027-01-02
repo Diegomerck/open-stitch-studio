@@ -282,6 +282,28 @@ void main() {
       expect(jefThreadCount, 2);
       expect(jefStitchOffset, 116 + 8 * 2);
       expect(jefBytes.sublist(jefBytes.length - 2), [0x80, 0x10]);
+
+      final expBytes = await exportExp(
+        plan: plan,
+        label: 'Rust Test',
+        offsetXMm: 0.0,
+        offsetYMm: 0.0,
+      );
+      expect(expBytes.length, greaterThan(6));
+      expect(expBytes.length % 2, 0);
+      expect(expBytes.sublist(expBytes.length - 2), [0x80, 0x80]);
+      // Contains at least one Melco color change marker [0x80, 0x01, 0x00, 0x00].
+      var hasColorChange = false;
+      for (var i = 0; i + 3 < expBytes.length; i += 2) {
+        if (expBytes[i] == 0x80 &&
+            expBytes[i + 1] == 0x01 &&
+            expBytes[i + 2] == 0x00 &&
+            expBytes[i + 3] == 0x00) {
+          hasColorChange = true;
+          break;
+        }
+      }
+      expect(hasColorChange, isTrue);
     },
   );
 
@@ -480,6 +502,70 @@ void main() {
       expect(rails!.railA.length, greaterThanOrEqualTo(5));
       expect(rails.railB.length, greaterThanOrEqualTo(5));
       expect(rails.rungs, isNotEmpty);
+    },
+  );
+
+  test(
+    'Rust bridge offsets polygons outward and inward via cavalier_contours',
+    skip: libPath == null ? 'open_stitch_core native library not built' : false,
+    () async {
+      final sq = Polygon2D(
+        outer: const [
+          Point2D(x: 0.0, y: 0.0),
+          Point2D(x: 10.0, y: 0.0),
+          Point2D(x: 10.0, y: 10.0),
+          Point2D(x: 0.0, y: 10.0),
+        ],
+        holes: const [],
+        areaMm2: 100.0,
+      );
+
+      final expanded = await offsetPolygons(polygons: [sq], deltaMm: 2.0);
+      expect(expanded.length, 1);
+      expect(expanded.first.areaMm2, closeTo(192.57, 2.5));
+
+      final inset = await offsetPolygons(polygons: [sq], deltaMm: -2.0);
+      expect(inset.length, 1);
+      expect(inset.first.areaMm2, closeTo(36.0, 0.5));
+    },
+  );
+
+  test(
+    'Rust bridge cuts closed square and open polyline via knifeCutPolygons',
+    skip: libPath == null ? 'open_stitch_core native library not built' : false,
+    () async {
+      final sq = Polygon2D(
+        outer: const [
+          Point2D(x: 0.0, y: 0.0),
+          Point2D(x: 20.0, y: 0.0),
+          Point2D(x: 20.0, y: 20.0),
+          Point2D(x: 0.0, y: 20.0),
+        ],
+        holes: const [],
+        areaMm2: 400.0,
+      );
+      final closedCut = await knifeCutPolygons(
+        polygons: [sq],
+        cutStart: const Point2D(x: -5.0, y: 10.0),
+        cutEnd: const Point2D(x: 25.0, y: 10.0),
+      );
+      expect(closedCut.length, 2);
+      expect(closedCut[0].first.areaMm2, closeTo(200.0, 1.0));
+      expect(closedCut[1].first.areaMm2, closeTo(200.0, 1.0));
+
+      final line = Polygon2D(
+        outer: const [Point2D(x: 0.0, y: 0.0), Point2D(x: 20.0, y: 0.0)],
+        holes: const [],
+        areaMm2: -1.0,
+      );
+      final openCut = await knifeCutPolygons(
+        polygons: [line],
+        cutStart: const Point2D(x: 10.0, y: -5.0),
+        cutEnd: const Point2D(x: 10.0, y: 5.0),
+      );
+      expect(openCut.length, 2);
+      expect(openCut[0].first.areaMm2, lessThan(0.0));
+      expect(openCut[1].first.areaMm2, lessThan(0.0));
     },
   );
 }

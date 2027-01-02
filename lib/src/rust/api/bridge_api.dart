@@ -108,6 +108,19 @@ Future<Uint8List> exportJef({
   offsetYMm: offsetYMm,
 );
 
+/// Exports a `StitchPlan` to a valid binary Melco/Bernina `.EXP` buffer.
+Future<Uint8List> exportExp({
+  required StitchPlan plan,
+  required String label,
+  required double offsetXMm,
+  required double offsetYMm,
+}) => RustLib.instance.api.crateApiBridgeApiExportExp(
+  plan: plan,
+  label: label,
+  offsetXMm: offsetXMm,
+  offsetYMm: offsetYMm,
+);
+
 /// Applies a 2D boolean operation (`Union`, `Difference`, or `Intersect`) to
 /// two closed polygon sets using `cavalier_contours`.
 Future<List<Polygon2D>> booleanPolygons({
@@ -127,6 +140,29 @@ List<Polygon2D> simplifyPolygons({
 }) => RustLib.instance.api.crateApiBridgeApiSimplifyPolygons(
   polygons: polygons,
   toleranceMm: toleranceMm,
+);
+
+/// Offsets closed polygons outward (`delta_mm > 0`) or inward (`delta_mm < 0`)
+/// using `cavalier_contours`. Open paths with `delta_mm > 0` expand into a
+/// closed capsule polygon of half-width `delta_mm`.
+Future<List<Polygon2D>> offsetPolygons({
+  required List<Polygon2D> polygons,
+  required double deltaMm,
+}) => RustLib.instance.api.crateApiBridgeApiOffsetPolygons(
+  polygons: polygons,
+  deltaMm: deltaMm,
+);
+
+/// Cuts open polylines and closed polygons along the segment `cut_start -> cut_end`,
+/// returning separated polygon groups when at least one path is cut.
+Future<List<List<Polygon2D>>> knifeCutPolygons({
+  required List<Polygon2D> polygons,
+  required Point2D cutStart,
+  required Point2D cutEnd,
+}) => RustLib.instance.api.crateApiBridgeApiKnifeCutPolygons(
+  polygons: polygons,
+  cutStart: cutStart,
+  cutEnd: cutEnd,
 );
 
 /// Exports visible vector layers from `objects` as a standalone millimeter SVG.

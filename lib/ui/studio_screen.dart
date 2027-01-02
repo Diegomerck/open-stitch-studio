@@ -138,7 +138,9 @@ class _StudioScreenState extends State<StudioScreen> {
         filePath: cleanPath,
       );
       if (!mounted) return;
-      if (doc.machinePresetId == MachinePresets.customId &&
+      if ((doc.machinePresetId == MachinePresets.customId ||
+              !settings.availableMachinePresets
+                  .any((p) => p.id == doc.machinePresetId)) &&
           doc.customHoopWidthMm != null &&
           doc.customHoopHeightMm != null) {
         await settings.setCustomHoopSize(
@@ -614,6 +616,17 @@ class _StudioScreenState extends State<StudioScreen> {
       _controller.setActiveTool(StudioTool.drawText);
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyI) {
+      _controller.setActiveTool(StudioTool.eyedropper);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.keyK) {
+      if (_controller.workspaceMode != StudioWorkspaceMode.vector) {
+        _controller.setWorkspaceMode(StudioWorkspaceMode.vector);
+      }
+      _controller.setActiveTool(StudioTool.knife);
+      return KeyEventResult.handled;
+    }
     if (_controller.workspaceMode == StudioWorkspaceMode.vector) {
       if (key == LogicalKeyboardKey.keyB) {
         _controller.setActiveTool(StudioTool.drawBezier);
@@ -802,7 +815,9 @@ class _StudioScreenState extends State<StudioScreen> {
         dialogTitle: s.openProjectDialogTitle,
       );
       if (doc == null) return;
-      if (doc.machinePresetId == MachinePresets.customId &&
+      if ((doc.machinePresetId == MachinePresets.customId ||
+              !settings.availableMachinePresets
+                  .any((p) => p.id == doc.machinePresetId)) &&
           doc.customHoopWidthMm != null &&
           doc.customHoopHeightMm != null) {
         await settings.setCustomHoopSize(
@@ -889,7 +904,9 @@ class _StudioScreenState extends State<StudioScreen> {
         projectId: entry.projectKey,
       );
       if (!mounted) return;
-      if (doc.machinePresetId == MachinePresets.customId &&
+      if ((doc.machinePresetId == MachinePresets.customId ||
+              !settings.availableMachinePresets
+                  .any((p) => p.id == doc.machinePresetId)) &&
           doc.customHoopWidthMm != null &&
           doc.customHoopHeightMm != null) {
         await settings.setCustomHoopSize(
@@ -943,10 +960,31 @@ class _StudioScreenState extends State<StudioScreen> {
         EmbroideryExportFormat.pes => s.exportPesDialogTitle,
         EmbroideryExportFormat.dst => s.exportDstDialogTitle,
         EmbroideryExportFormat.jef => s.exportJefDialogTitle,
+        EmbroideryExportFormat.exp => s.exportExpDialogTitle,
         EmbroideryExportFormat.svg => s.exportSvgDialogTitle,
       };
       final saved = await FilePicker.saveFile(
         dialogTitle: dialogTitle,
+        fileName: fileName,
+        bytes: bytes,
+      );
+      if (saved != null) {
+        _showSnack(s.exportedFileMessage(fileName, bytes.length));
+      }
+    } catch (e) {
+      _showSnack(s.exportFailed(e), isError: true);
+    }
+  }
+
+  Future<void> _exportProductionWorksheet() async {
+    final s = AppSettingsScope.stringsOf(context);
+    try {
+      final html = await _controller.exportProductionWorksheetHtml(strings: s);
+      final bytes = Uint8List.fromList(utf8.encode(html));
+      final fileName =
+          '${_controller.designLabel.toLowerCase()}_worksheet.html';
+      final saved = await FilePicker.saveFile(
+        dialogTitle: s.exportWorksheetDialogTitle,
         fileName: fileName,
         bytes: bytes,
       );
@@ -1047,6 +1085,145 @@ class _StudioScreenState extends State<StudioScreen> {
     _showSnack(msg);
   }
 
+  Future<void> _openOffsetPathDialog() async {
+    final s = AppSettingsScope.stringsOf(context);
+    var deltaMm = 2.0;
+    var keepOriginal = true;
+    final textCtrl = TextEditingController(text: deltaMm.toStringAsFixed(1));
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            key: const ValueKey('offset_path_dialog'),
+            title: Text(s.offsetPathDialogTitle),
+            content: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    s.offsetDistanceTooltip,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final preset in const [-2.0, -1.0, 1.0, 2.0, 3.0])
+                        ChoiceChip(
+                          label: Text(
+                            preset > 0
+                                ? '+${preset.toStringAsFixed(0)} mm'
+                                : '${preset.toStringAsFixed(0)} mm',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          selected: (deltaMm - preset).abs() < 0.05,
+                          onSelected: (_) {
+                            setDialogState(() {
+                              deltaMm = preset;
+                              textCtrl.text = preset.toStringAsFixed(1);
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          s.offsetDistanceLabel,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 90,
+                        child: TextField(
+                          key: const ValueKey('offset_dialog_distance_field'),
+                          controller: textCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            signed: true,
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            suffixText: 'mm',
+                            border: OutlineInputBorder(),
+                          ),
+                          onChanged: (v) {
+                            final parsed =
+                                double.tryParse(v.replaceAll(',', '.'));
+                            if (parsed != null && parsed.isFinite) {
+                              setDialogState(() {
+                                deltaMm = parsed.clamp(-10.0, 15.0);
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    value: deltaMm.clamp(-10.0, 15.0),
+                    min: -10.0,
+                    max: 15.0,
+                    divisions: 100,
+                    onChanged: (v) {
+                      setDialogState(() {
+                        deltaMm = (v * 4).round() / 4;
+                        textCtrl.text = deltaMm.toStringAsFixed(2);
+                      });
+                    },
+                  ),
+                  SwitchListTile(
+                    key: const ValueKey('offset_dialog_keep_original'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(
+                      keepOriginal
+                          ? s.offsetKeepOriginalLabel
+                          : s.offsetReplaceOriginalLabel,
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    value: keepOriginal,
+                    onChanged: (v) => setDialogState(() => keepOriginal = v),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text(s.actionCancel),
+              ),
+              FilledButton(
+                key: const ValueKey('offset_dialog_apply'),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(s.offsetPathApplyAction),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    textCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+    final count = await _controller.offsetSelectedObjects(
+      deltaMm: deltaMm,
+      keepOriginal: keepOriginal,
+    );
+    if (!mounted) return;
+    _showSnack(
+      count > 0 ? s.offsetPathSuccessMessage(count) : s.offsetPathEmptyMessage,
+    );
+  }
+
   void _resetWorkspaceLayout() {
     setState(() {
       _showSequencePanel = true;
@@ -1107,6 +1284,7 @@ class _StudioScreenState extends State<StudioScreen> {
                   onSaveProjectAs: _saveProjectAs,
                   onImportFile: _importFile,
                   onExportFormat: _exportFormat,
+                  onExportWorksheet: _exportProductionWorksheet,
                   onOpenSettings: _openSettings,
                   onExit: _requestExit,
                   onZoomIn: cc.zoomIn,
@@ -1114,6 +1292,7 @@ class _StudioScreenState extends State<StudioScreen> {
                   onFitHoop: cc.fitHoop,
                   onRunBoolean: _runBooleanFromMenu,
                   onSimplifyPath: _runSimplifyFromMenu,
+                  onOffsetPath: _openOffsetPathDialog,
                   onToggleSequencePanel: () => setState(
                     () => _showSequencePanel = !_showSequencePanel,
                   ),
@@ -1163,6 +1342,7 @@ class _StudioScreenState extends State<StudioScreen> {
                   onOpenProject: _openProject,
                   onSaveProject: _saveProject,
                   onExportFormat: _exportFormat,
+                  onExportWorksheet: _exportProductionWorksheet,
                   onOpenSettings: _openSettings,
                 ),
 

@@ -26,10 +26,14 @@ class FakeStudioEngine implements StudioEngine {
   int exportCalls = 0;
   int exportDstCalls = 0;
   int exportJefCalls = 0;
+  int exportExpCalls = 0;
   int booleanCalls = 0;
   rust_bool.BooleanOpKind? lastBooleanOp;
   int simplifyCalls = 0;
   double? lastSimplifyToleranceMm;
+  int offsetCalls = 0;
+  double? lastOffsetDeltaMm;
+  int knifeCalls = 0;
   int exportSvgCalls = 0;
   int generateTextCalls = 0;
   int autoSatinCalls = 0;
@@ -297,6 +301,18 @@ class FakeStudioEngine implements StudioEngine {
   }
 
   @override
+  Future<Uint8List> exportExp({
+    required rust.StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    exportCalls++;
+    exportExpCalls++;
+    return Uint8List.fromList([0x05, 0x05, 0x80, 0x01, 0x00, 0x00, 0x80, 0x80]);
+  }
+
+  @override
   Future<List<rust.Polygon2D>> booleanPolygons({
     required List<rust.Polygon2D> subject,
     required List<rust.Polygon2D> clip,
@@ -410,6 +426,185 @@ class FakeStudioEngine implements StudioEngine {
           );
         })
         .toList(growable: false);
+  }
+
+  @override
+  Future<List<rust.Polygon2D>> offsetPolygons({
+    required List<rust.Polygon2D> polygons,
+    required double deltaMm,
+  }) async {
+    offsetCalls++;
+    lastOffsetDeltaMm = deltaMm;
+    if (polygons.isEmpty) return const [];
+    if (deltaMm.abs() <= 1e-6) return polygons;
+
+    final out = <rust.Polygon2D>[];
+    for (final poly in polygons) {
+      final isOpen = poly.areaMm2 < 0 || poly.outer.length < 3;
+      if (isOpen) {
+        if (deltaMm > 0 && poly.outer.length >= 2) {
+          var minX = double.infinity;
+          var minY = double.infinity;
+          var maxX = double.negativeInfinity;
+          var maxY = double.negativeInfinity;
+          for (final p in poly.outer) {
+            if (p.x < minX) minX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y > maxY) maxY = p.y;
+          }
+          final outer = buildRectangleRing(
+            minX - deltaMm,
+            minY - deltaMm,
+            maxX + deltaMm,
+            maxY + deltaMm,
+          );
+          out.add(
+            rust.Polygon2D(
+              outer: outer,
+              holes: const [],
+              areaMm2: computeRingAreaMm2(outer),
+            ),
+          );
+        }
+        continue;
+      }
+
+      var minX = double.infinity;
+      var minY = double.infinity;
+      var maxX = double.negativeInfinity;
+      var maxY = double.negativeInfinity;
+      for (final p in poly.outer) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      final w = maxX - minX;
+      final h = maxY - minY;
+      final nextW = w + 2 * deltaMm;
+      final nextH = h + 2 * deltaMm;
+      if (nextW <= 0.1 || nextH <= 0.1) continue;
+      final cx = (minX + maxX) * 0.5;
+      final cy = (minY + maxY) * 0.5;
+      final sx = w > 1e-6 ? nextW / w : 1.0;
+      final sy = h > 1e-6 ? nextH / h : 1.0;
+      final nextOuter = poly.outer
+          .map(
+            (p) => rust.Point2D(
+              x: cx + (p.x - cx) * sx,
+              y: cy + (p.y - cy) * sy,
+            ),
+          )
+          .toList(growable: false);
+      final nextHoles = poly.holes
+          .map((hole) {
+            final hs = hole.points;
+            var hMinX = double.infinity;
+            var hMinY = double.infinity;
+            var hMaxX = double.negativeInfinity;
+            var hMaxY = double.negativeInfinity;
+            for (final p in hs) {
+              if (p.x < hMinX) hMinX = p.x;
+              if (p.y < hMinY) hMinY = p.y;
+              if (p.x > hMaxX) hMaxX = p.x;
+              if (p.y > hMaxY) hMaxY = p.y;
+            }
+            final hw = hMaxX - hMinX;
+            final hh = hMaxY - hMinY;
+            final nhw = hw - 2 * deltaMm;
+            final nhh = hh - 2 * deltaMm;
+            if (nhw <= 0.1 || nhh <= 0.1) return null;
+            final hcx = (hMinX + hMaxX) * 0.5;
+            final hcy = (hMinY + hMaxY) * 0.5;
+            final hsx = hw > 1e-6 ? nhw / hw : 1.0;
+            final hsy = hh > 1e-6 ? nhh / hh : 1.0;
+            return rust.Ring2D(
+              points: hs
+                  .map(
+                    (p) => rust.Point2D(
+                      x: hcx + (p.x - hcx) * hsx,
+                      y: hcy + (p.y - hcy) * hsy,
+                    ),
+                  )
+                  .toList(growable: false),
+            );
+          })
+          .whereType<rust.Ring2D>()
+          .toList(growable: false);
+      final outerArea = computeRingAreaMm2(nextOuter);
+      final holeArea = nextHoles.fold<double>(
+        0.0,
+        (sum, r) => sum + computeRingAreaMm2(r.points),
+      );
+      out.add(
+        rust.Polygon2D(
+          outer: nextOuter,
+          holes: nextHoles,
+          areaMm2: math.max(0.0, outerArea - holeArea),
+        ),
+      );
+    }
+    return out;
+  }
+
+  @override
+  Future<List<List<rust.Polygon2D>>> knifeCutPolygons({
+    required List<rust.Polygon2D> polygons,
+    required rust.Point2D cutStart,
+    required rust.Point2D cutEnd,
+  }) async {
+    knifeCalls++;
+    final dx = cutEnd.x - cutStart.x;
+    final dy = cutEnd.y - cutStart.y;
+    final cutLen = math.sqrt(dx * dx + dy * dy);
+    if (polygons.isEmpty || cutLen < 0.05) return const [];
+
+    final groups = <List<rust.Polygon2D>>[];
+    final untouched = <rust.Polygon2D>[];
+    var anyCut = false;
+
+    for (final poly in polygons) {
+      final isOpen = poly.areaMm2 < 0 || poly.outer.length < 3;
+      if (isOpen) {
+        final pieces = _fakeSplitOpen(poly.outer, cutStart, cutEnd);
+        if (pieces != null) {
+          anyCut = true;
+          for (final piece in pieces) {
+            groups.add([
+              rust.Polygon2D(
+                outer: piece,
+                holes: const [],
+                areaMm2: -1.0,
+              ),
+            ]);
+          }
+        } else {
+          untouched.add(poly);
+        }
+      } else {
+        // Clip convex/rectangular polygon against the two half-planes of cutStart -> cutEnd.
+        final pos = _clipHalfPlane(poly.outer, cutStart, cutEnd, keepPositive: true);
+        final neg = _clipHalfPlane(poly.outer, cutStart, cutEnd, keepPositive: false);
+        final posArea = pos.length >= 3 ? computeRingAreaMm2(pos) : 0.0;
+        final negArea = neg.length >= 3 ? computeRingAreaMm2(neg) : 0.0;
+        if (posArea > 0.05 && negArea > 0.05) {
+          anyCut = true;
+          groups.add([
+            rust.Polygon2D(outer: pos, holes: const [], areaMm2: posArea),
+          ]);
+          groups.add([
+            rust.Polygon2D(outer: neg, holes: const [], areaMm2: negArea),
+          ]);
+        } else {
+          untouched.add(poly);
+        }
+      }
+    }
+
+    if (!anyCut) return const [];
+    if (untouched.isNotEmpty) groups.add(untouched);
+    return groups;
   }
 
   @override
@@ -569,4 +764,102 @@ List<rust.Point2D> _fakeRdpClosed(List<rust.Point2D> pts, double tol) {
 Future<void> pressKey(WidgetTester tester, LogicalKeyboardKey key) async {
   await tester.sendKeyEvent(key);
   await tester.pumpAndSettle();
+}
+
+List<List<rust.Point2D>>? _fakeSplitOpen(
+  List<rust.Point2D> pts,
+  rust.Point2D a,
+  rust.Point2D b,
+) {
+  if (pts.length < 2) return null;
+  final pieces = <List<rust.Point2D>>[];
+  var current = <rust.Point2D>[pts.first];
+  var cuts = 0;
+
+  double dist(rust.Point2D p, rust.Point2D q) =>
+      math.sqrt((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y));
+
+  for (var i = 0; i < pts.length - 1; i++) {
+    final p0 = pts[i];
+    final p1 = pts[i + 1];
+    final rx = p1.x - p0.x;
+    final ry = p1.y - p0.y;
+    final sx = b.x - a.x;
+    final sy = b.y - a.y;
+    final denom = rx * sy - ry * sx;
+    if (denom.abs() > 1e-10) {
+      final qpx = a.x - p0.x;
+      final qpy = a.y - p0.y;
+      final t = (qpx * sy - qpy * sx) / denom;
+      final u = (qpx * ry - qpy * rx) / denom;
+      if (t >= -1e-6 && t <= 1.0 + 1e-6 && u >= -1e-6 && u <= 1.0 + 1e-6) {
+        final tc = t.clamp(0.0, 1.0);
+        final hit = rust.Point2D(x: p0.x + rx * tc, y: p0.y + ry * tc);
+        if (dist(hit, pts.first) > 1e-4 && dist(hit, pts.last) > 1e-4) {
+          if (dist(current.last, hit) > 1e-4) current.add(hit);
+          if (current.length >= 2) {
+            pieces.add(current);
+            cuts++;
+          }
+          current = [hit];
+        }
+      }
+    }
+    if (dist(current.last, p1) > 1e-4) current.add(p1);
+  }
+  if (current.length >= 2) pieces.add(current);
+  return (cuts >= 1 && pieces.length >= 2) ? pieces : null;
+}
+
+List<rust.Point2D> _clipHalfPlane(
+  List<rust.Point2D> ring,
+  rust.Point2D a,
+  rust.Point2D b, {
+  required bool keepPositive,
+}) {
+  if (ring.length < 3) return const [];
+  final dx = b.x - a.x;
+  final dy = b.y - a.y;
+  double side(rust.Point2D p) {
+    final s = dx * (p.y - a.y) - dy * (p.x - a.x);
+    return keepPositive ? s : -s;
+  }
+
+  final output = <rust.Point2D>[];
+  for (var i = 0; i < ring.length; i++) {
+    final curr = ring[i];
+    final prev = ring[(i + ring.length - 1) % ring.length];
+    final currS = side(curr);
+    final prevS = side(prev);
+    final currIn = currS >= 0;
+    final prevIn = prevS >= 0;
+
+    if (currIn) {
+      if (!prevIn) {
+        final denom = prevS - currS;
+        if (denom.abs() > 1e-10) {
+          final t = prevS / denom;
+          output.add(
+            rust.Point2D(
+              x: prev.x + (curr.x - prev.x) * t,
+              y: prev.y + (curr.y - prev.y) * t,
+            ),
+          );
+        }
+      }
+      output.add(curr);
+    } else if (prevIn) {
+      final denom = prevS - currS;
+      if (denom.abs() > 1e-10) {
+        final t = prevS / denom;
+        output.add(
+          rust.Point2D(
+            x: prev.x + (curr.x - prev.x) * t,
+            y: prev.y + (curr.y - prev.y) * t,
+          ),
+        );
+      }
+    }
+  }
+  return output;
 }

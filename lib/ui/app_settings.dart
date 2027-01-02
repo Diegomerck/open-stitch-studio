@@ -54,6 +54,7 @@ class AppSettingsController extends ChangeNotifier {
     String initialMachinePresetId = MachinePresets.brotherSe600Id,
     double initialCustomHoopWidthMm = 100.0,
     double initialCustomHoopHeightMm = 100.0,
+    List<CustomHoopPreset> initialCustomHoops = const [],
     bool initialSnapToGrid = false,
     bool initialSnapToPoints = false,
     double initialGridSpacingMm = 5.0,
@@ -67,6 +68,7 @@ class AppSettingsController extends ChangeNotifier {
         _machinePresetId = initialMachinePresetId,
         _customHoopWidthMm = initialCustomHoopWidthMm.clamp(40.0, 360.0),
         _customHoopHeightMm = initialCustomHoopHeightMm.clamp(40.0, 360.0),
+        _customHoops = List<CustomHoopPreset>.from(initialCustomHoops),
         _snapToGrid = initialSnapToGrid,
         _snapToPoints = initialSnapToPoints,
         _gridSpacingMm = normalizeGridSpacingMm(initialGridSpacingMm),
@@ -88,6 +90,7 @@ class AppSettingsController extends ChangeNotifier {
   static const String machinePresetIdKey = 'oss_machine_preset_id';
   static const String customHoopWidthKey = 'oss_custom_hoop_width_mm';
   static const String customHoopHeightKey = 'oss_custom_hoop_height_mm';
+  static const String customHoopsKey = 'oss_custom_hoops_v1';
   static const String snapToGridKey = 'oss_snap_to_grid';
   static const String snapToPointsKey = 'oss_snap_to_points';
   static const String gridSpacingMmKey = 'oss_grid_spacing_mm';
@@ -103,6 +106,7 @@ class AppSettingsController extends ChangeNotifier {
   String _machinePresetId;
   double _customHoopWidthMm;
   double _customHoopHeightMm;
+  List<CustomHoopPreset> _customHoops;
   bool _snapToGrid;
   bool _snapToPoints;
   double _gridSpacingMm;
@@ -117,6 +121,11 @@ class AppSettingsController extends ChangeNotifier {
   String get machinePresetId => _machinePresetId;
   double get customHoopWidthMm => _customHoopWidthMm;
   double get customHoopHeightMm => _customHoopHeightMm;
+  List<CustomHoopPreset> get customHoops => List.unmodifiable(_customHoops);
+  List<MachinePreset> get availableMachinePresets => [
+        ...MachinePresets.all,
+        ..._customHoops.map((h) => h.toMachinePreset()),
+      ];
   bool get snapToGrid => _snapToGrid;
   bool get snapToPoints => _snapToPoints;
   double get gridSpacingMm => _gridSpacingMm;
@@ -133,6 +142,7 @@ class AppSettingsController extends ChangeNotifier {
         _machinePresetId,
         customWidthMm: _customHoopWidthMm,
         customHeightMm: _customHoopHeightMm,
+        customHoops: _customHoops,
       );
 
   /// Loads persisted preferences from local storage, falling back silently to
@@ -145,6 +155,7 @@ class AppSettingsController extends ChangeNotifier {
       final savedPresetId = prefs.getString(machinePresetIdKey);
       final savedCustomW = prefs.getDouble(customHoopWidthKey);
       final savedCustomH = prefs.getDouble(customHoopHeightKey);
+      final savedCustomHoopsRaw = prefs.getString(customHoopsKey);
       final savedSnapGrid = prefs.getBool(snapToGridKey);
       final savedSnapPoints = prefs.getBool(snapToPointsKey);
       final savedGridSpacing = prefs.getDouble(gridSpacingMmKey);
@@ -157,7 +168,14 @@ class AppSettingsController extends ChangeNotifier {
       final nextLang = savedLang == 'en' ? AppLanguage.en : AppLanguage.es;
       final nextTheme =
           savedTheme == 'light' ? ThemeMode.light : ThemeMode.dark;
-      final nextPresetId = MachinePresets.resolve(savedPresetId).id;
+      final nextCustomHoops =
+          (savedCustomHoopsRaw != null && savedCustomHoopsRaw.isNotEmpty)
+              ? decodeCustomHoopsJson(savedCustomHoopsRaw)
+              : const <CustomHoopPreset>[];
+      final nextPresetId = MachinePresets.resolve(
+        savedPresetId,
+        customHoops: nextCustomHoops,
+      ).id;
       final nextCustomW = (savedCustomW ?? 100.0).clamp(40.0, 360.0);
       final nextCustomH = (savedCustomH ?? 100.0).clamp(40.0, 360.0);
       final nextSnapGrid = savedSnapGrid ?? false;
@@ -180,6 +198,7 @@ class AppSettingsController extends ChangeNotifier {
           nextPresetId != _machinePresetId ||
           nextCustomW != _customHoopWidthMm ||
           nextCustomH != _customHoopHeightMm ||
+          nextCustomHoops.length != _customHoops.length ||
           nextSnapGrid != _snapToGrid ||
           nextSnapPoints != _snapToPoints ||
           nextGridSpacing != _gridSpacingMm ||
@@ -194,6 +213,7 @@ class AppSettingsController extends ChangeNotifier {
       _machinePresetId = nextPresetId;
       _customHoopWidthMm = nextCustomW;
       _customHoopHeightMm = nextCustomH;
+      _customHoops = List<CustomHoopPreset>.from(nextCustomHoops);
       _snapToGrid = nextSnapGrid;
       _snapToPoints = nextSnapPoints;
       _gridSpacingMm = nextGridSpacing;
@@ -245,6 +265,7 @@ class AppSettingsController extends ChangeNotifier {
       id,
       customWidthMm: _customHoopWidthMm,
       customHeightMm: _customHoopHeightMm,
+      customHoops: _customHoops,
     );
     if (_machinePresetId == resolved.id) return;
     _machinePresetId = resolved.id;
@@ -254,6 +275,90 @@ class AppSettingsController extends ChangeNotifier {
       await prefs.setString(machinePresetIdKey, resolved.id);
     } catch (_) {
       // Ignore persistence errors so UI state remains responsive.
+    }
+  }
+
+  Future<void> _persistCustomHoops() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        customHoopsKey,
+        encodeCustomHoopsJson(_customHoops),
+      );
+    } catch (_) {}
+  }
+
+  /// Creates and persists a new named custom hoop preset.
+  Future<CustomHoopPreset> addCustomHoop({
+    required String name,
+    required double widthMm,
+    required double heightMm,
+    bool selectAfterAdd = true,
+  }) async {
+    var seq = _customHoops.length + 1;
+    final existingIds = _customHoops.map((h) => h.id).toSet();
+    while (existingIds.contains('custom_hoop_$seq')) {
+      seq++;
+    }
+    final created = CustomHoopPreset(
+      id: 'custom_hoop_$seq',
+      name: name,
+      widthMm: widthMm,
+      heightMm: heightMm,
+    );
+    _customHoops = [..._customHoops, created];
+    if (selectAfterAdd) {
+      _machinePresetId = created.id;
+    }
+    notifyListeners();
+    await _persistCustomHoops();
+    if (selectAfterAdd) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(machinePresetIdKey, created.id);
+      } catch (_) {}
+    }
+    return created;
+  }
+
+  /// Updates an existing custom hoop preset by [id] and persists the change.
+  Future<void> updateCustomHoop(
+    String id, {
+    required String name,
+    required double widthMm,
+    required double heightMm,
+  }) async {
+    final idx = _customHoops.indexWhere((h) => h.id == id);
+    if (idx < 0) return;
+    final next = List<CustomHoopPreset>.from(_customHoops);
+    next[idx] = next[idx].copyWith(
+      name: name,
+      widthMm: widthMm,
+      heightMm: heightMm,
+    );
+    _customHoops = next;
+    notifyListeners();
+    await _persistCustomHoops();
+  }
+
+  /// Deletes a custom hoop preset by [id]. If it was active, falls back to
+  /// Brother SE600 (`100 × 100 mm`) cleanly.
+  Future<void> deleteCustomHoop(String id) async {
+    final idx = _customHoops.indexWhere((h) => h.id == id);
+    if (idx < 0) return;
+    final next = List<CustomHoopPreset>.from(_customHoops)..removeAt(idx);
+    _customHoops = next;
+    final resetActive = _machinePresetId == id;
+    if (resetActive) {
+      _machinePresetId = MachinePresets.brotherSe600Id;
+    }
+    notifyListeners();
+    await _persistCustomHoops();
+    if (resetActive) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(machinePresetIdKey, _machinePresetId);
+      } catch (_) {}
     }
   }
 

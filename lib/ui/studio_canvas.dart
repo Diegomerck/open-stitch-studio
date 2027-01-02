@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../exporters/brother_palette.dart';
+import '../exporters/thread_charts.dart';
 import '../l10n/app_strings.dart';
 import '../src/rust/geom/lettering.dart';
 import '../src/rust/model/element.dart';
@@ -298,6 +299,8 @@ class _StudioCanvasState extends State<StudioCanvas> {
   Offset? _lastDrawTapScreen;
   Offset? _shapeStartDesignMm;
   Offset? _shapeCurrentDesignMm;
+  Offset? _knifeStartDesignMm;
+  Offset? _knifeCurrentDesignMm;
   bool _isDraggingBezierHandle = false;
   Offset? _bezierDownLocal;
   bool _isHoveringBezierClose = false;
@@ -1119,9 +1122,50 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (tool == StudioTool.knife) {
+      final rawMm = vp.screenToDesignMm(event.localPosition);
+      final snap = _snapDesignOffset(rawMm, vp);
+      final mm = Offset(snap.point.x, snap.point.y);
+      setState(() {
+        _knifeStartDesignMm = mm;
+        _knifeCurrentDesignMm = mm;
+        _activeSnapIndicatorDesignMm = snap.didSnap ? snap.point : null;
+      });
+      return;
+    }
+
     if (tool == StudioTool.drawText) {
       final mm = vp.screenToDesignMm(event.localPosition);
       _openTextComposerDialog(Point2D(x: mm.dx, y: mm.dy));
+      return;
+    }
+
+    if (tool == StudioTool.eyedropper) {
+      final mm = vp.screenToDesignMm(event.localPosition);
+      final hitId = hitTestObjects(
+        c.visibleTransformedObjects,
+        mm.dx,
+        mm.dy,
+        toleranceMm: math.max(1.5, 8.0 / vp.pxPerMm),
+      );
+      if (hitId != null) {
+        final res = c.sampleFromObject(hitId);
+        if (res != null && mounted) {
+          final s = AppSettingsScope.stringsOf(context);
+          final colorLabel = res.style.swatch.brand == ThreadBrand.brother
+              ? '#${res.style.swatch.code} ${res.style.swatch.name}'
+              : '${res.style.swatch.code} ${res.style.swatch.name}';
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(
+                s.eyedropperSampledMessage(colorLabel, res.appliedCount),
+              ),
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+      }
       return;
     }
 
@@ -1258,6 +1302,30 @@ class _StudioCanvasState extends State<StudioCanvas> {
     if (tool == StudioTool.eraser) {
       setState(() => _eraserHoverLocal = event.localPosition);
       _eraseAt(event.localPosition, vp, connectFromLast: true);
+      return;
+    }
+
+    if (tool == StudioTool.knife && _knifeStartDesignMm != null) {
+      final rawMm = vp.screenToDesignMm(event.localPosition);
+      final snap = _snapDesignOffset(rawMm, vp);
+      var curr = Offset(snap.point.x, snap.point.y);
+      if (_isShiftPressed) {
+        final dx = curr.dx - _knifeStartDesignMm!.dx;
+        final dy = curr.dy - _knifeStartDesignMm!.dy;
+        final dist = math.sqrt(dx * dx + dy * dy);
+        if (dist > 1e-4) {
+          final snappedAngle =
+              (math.atan2(dy, dx) / (math.pi / 4)).round() * (math.pi / 4);
+          curr = Offset(
+            _knifeStartDesignMm!.dx + math.cos(snappedAngle) * dist,
+            _knifeStartDesignMm!.dy + math.sin(snappedAngle) * dist,
+          );
+        }
+      }
+      setState(() {
+        _knifeCurrentDesignMm = curr;
+        _activeSnapIndicatorDesignMm = snap.didSnap ? snap.point : null;
+      });
       return;
     }
 
@@ -1557,6 +1625,41 @@ class _StudioCanvasState extends State<StudioCanvas> {
       return;
     }
 
+    if (tool == StudioTool.knife &&
+        _knifeStartDesignMm != null &&
+        _knifeCurrentDesignMm != null) {
+      final start = _knifeStartDesignMm!;
+      final end = _knifeCurrentDesignMm!;
+      setState(() {
+        _knifeStartDesignMm = null;
+        _knifeCurrentDesignMm = null;
+        _activeSnapIndicatorDesignMm = null;
+      });
+      if ((end - start).distance >= 0.5) {
+        c
+            .applyKnifeCut(
+              Point2D(x: start.dx, y: start.dy),
+              Point2D(x: end.dx, y: end.dy),
+            )
+            .then((pieces) {
+          if (!mounted) return;
+          final s = AppSettingsScope.stringsOf(context);
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(
+              content: Text(
+                pieces > 0
+                    ? s.knifeCutSuccessMessage(pieces)
+                    : s.knifeCutNoHitMessage,
+              ),
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        });
+      }
+      return;
+    }
+
     if (_isDraggingAngleGizmo) {
       _isDraggingAngleGizmo = false;
       _angleGizmoObjectId = null;
@@ -1642,6 +1745,8 @@ class _StudioCanvasState extends State<StudioCanvas> {
     _lastEraserDesignMm = null;
     _shapeStartDesignMm = null;
     _shapeCurrentDesignMm = null;
+    _knifeStartDesignMm = null;
+    _knifeCurrentDesignMm = null;
     _isDraggingBezierHandle = false;
     _bezierDownLocal = null;
     _isDraggingAngleGizmo = false;
@@ -1983,6 +2088,10 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                                   ? _eraserHoverLocal
                                                   : null,
                                           eraserRadiusPx: _eraserScreenRadiusPx,
+                                          knifeStartDesignMm:
+                                              _knifeStartDesignMm,
+                                          knifeCurrentDesignMm:
+                                              _knifeCurrentDesignMm,
                                           activeDrawTool: c.isDrawingTool
                                               ? c.activeTool
                                               : null,
@@ -2196,6 +2305,136 @@ class _StudioCanvasState extends State<StudioCanvas> {
                                           ),
                                         ),
                                       ),
+                                      ),
+
+                                    // Eyedropper tool HUD (I)
+                                    if (c.activeTool == StudioTool.eyedropper)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Listener(
+                                            onPointerDown: (_) =>
+                                                _suppressNextCanvasPointerDown =
+                                                    true,
+                                            child: Container(
+                                              key: const ValueKey(
+                                                'eyedropper_hud',
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: cs.surface.withValues(
+                                                  alpha: 0.94,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: cs.primary,
+                                                ),
+                                              ),
+                                              child: Wrap(
+                                                spacing: 8,
+                                                runSpacing: 4,
+                                                crossAxisAlignment:
+                                                    WrapCrossAlignment.center,
+                                                children: [
+                                                  Icon(
+                                                    Icons.colorize_rounded,
+                                                    size: 15,
+                                                    color: cs.primary,
+                                                  ),
+                                                  Container(
+                                                    width: 14,
+                                                    height: 14,
+                                                    decoration: BoxDecoration(
+                                                      color: Color(
+                                                        c.sampledStyle?.swatch
+                                                                .argb ??
+                                                            c.activeDrawColor
+                                                                .argb,
+                                                      ),
+                                                      shape: BoxShape.circle,
+                                                      border: Border.all(
+                                                        color: cs.outline,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    s.eyedropperHudHint,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: cs.onSurface,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+
+                                    // Knife / Scissors tool HUD (K)
+                                    if (c.activeTool == StudioTool.knife)
+                                      Positioned(
+                                        top: 10,
+                                        left: 10,
+                                        right: 10,
+                                        child: Align(
+                                          alignment: Alignment.topLeft,
+                                          child: Listener(
+                                            onPointerDown: (_) =>
+                                                _suppressNextCanvasPointerDown =
+                                                    true,
+                                            child: Container(
+                                              key: const ValueKey('knife_hud'),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 10,
+                                                vertical: 5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: cs.surface.withValues(
+                                                  alpha: 0.94,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: cs.primary,
+                                                ),
+                                              ),
+                                              child: Wrap(
+                                                spacing: 8,
+                                                runSpacing: 4,
+                                                crossAxisAlignment:
+                                                    WrapCrossAlignment.center,
+                                                children: [
+                                                  Icon(
+                                                    Icons.content_cut_rounded,
+                                                    size: 15,
+                                                    color: cs.primary,
+                                                  ),
+                                                  Text(
+                                                    s.knifeHudHint,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: cs.onSurface,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
                                       ),
 
                                     // Vector shape primitive HUD (U / O / P)
@@ -3045,6 +3284,8 @@ class _StudioCanvasState extends State<StudioCanvas> {
                 ? SystemMouseCursors.click
                 : SystemMouseCursors.precise,
       StudioTool.drawText => SystemMouseCursors.text,
+      StudioTool.eyedropper => SystemMouseCursors.click,
+      StudioTool.knife => SystemMouseCursors.precise,
       StudioTool.drawRunning ||
       StudioTool.drawSatin ||
       StudioTool.drawTatami ||
@@ -3285,6 +3526,8 @@ class _StudioCanvasPainter extends CustomPainter {
     required this.selectionBox,
     required this.eraserCenter,
     required this.eraserRadiusPx,
+    this.knifeStartDesignMm,
+    this.knifeCurrentDesignMm,
     required this.activeDrawTool,
     required this.draftPoints,
     required this.bezierDraftAnchors,
@@ -3328,6 +3571,8 @@ class _StudioCanvasPainter extends CustomPainter {
   final Rect? selectionBox;
   final Offset? eraserCenter;
   final double eraserRadiusPx;
+  final Offset? knifeStartDesignMm;
+  final Offset? knifeCurrentDesignMm;
   final StudioTool? activeDrawTool;
   final List<Point2D> draftPoints;
   final List<BezierAnchor> bezierDraftAnchors;
@@ -3804,6 +4049,47 @@ class _StudioCanvasPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.6,
       );
+    }
+
+    // 7b. Knife / Scissors cut preview line
+    if (knifeStartDesignMm != null && knifeCurrentDesignMm != null) {
+      final p0 = viewport.designMmToScreen(
+        knifeStartDesignMm!.dx,
+        knifeStartDesignMm!.dy,
+      );
+      final p1 = viewport.designMmToScreen(
+        knifeCurrentDesignMm!.dx,
+        knifeCurrentDesignMm!.dy,
+      );
+      _drawDashedScreenLine(
+        canvas,
+        p0,
+        p1,
+        Paint()
+          ..color = const Color(0xCC090D16)
+          ..strokeWidth = 3.6
+          ..strokeCap = StrokeCap.round,
+      );
+      _drawDashedScreenLine(
+        canvas,
+        p0,
+        p1,
+        Paint()
+          ..color = const Color(0xFFFF2AD4)
+          ..strokeWidth = 1.8
+          ..strokeCap = StrokeCap.round,
+      );
+      final endFill = Paint()
+        ..color = const Color(0xFFFF2AD4)
+        ..style = PaintingStyle.fill;
+      final endBorder = Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4;
+      canvas.drawCircle(p0, 4.0, endFill);
+      canvas.drawCircle(p0, 4.0, endBorder);
+      canvas.drawCircle(p1, 4.0, endFill);
+      canvas.drawCircle(p1, 4.0, endBorder);
     }
 
     // 8. Smart Guide alignment lines (amber origin, teal hoop center, cyan sibling)
@@ -4650,6 +4936,8 @@ class _StudioCanvasPainter extends CustomPainter {
         oldDelegate.selectionBox != selectionBox ||
         oldDelegate.eraserCenter != eraserCenter ||
         oldDelegate.eraserRadiusPx != eraserRadiusPx ||
+        oldDelegate.knifeStartDesignMm != knifeStartDesignMm ||
+        oldDelegate.knifeCurrentDesignMm != knifeCurrentDesignMm ||
         oldDelegate.activeDrawTool != activeDrawTool ||
         !listEquals(oldDelegate.draftPoints, draftPoints) ||
         !listEquals(oldDelegate.bezierDraftAnchors, bezierDraftAnchors) ||

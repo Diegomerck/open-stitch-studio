@@ -62,6 +62,14 @@ class ToolRail extends StatelessWidget {
                 selected: controller.activeTool == StudioTool.drawText,
                 onTap: () => controller.setActiveTool(StudioTool.drawText),
               ),
+              _ToolButton(
+                key: const ValueKey('tool_eyedropper'),
+                icon: Icons.colorize_rounded,
+                badge: 'I',
+                tooltip: s.toolEyedropperTooltip,
+                selected: controller.activeTool == StudioTool.eyedropper,
+                onTap: () => controller.setActiveTool(StudioTool.eyedropper),
+              ),
               if (isVector) ...[
                 // Vector cleanup & Pen/Bézier tools
                 _ToolButton(
@@ -85,6 +93,14 @@ class ToolRail extends StatelessWidget {
                   tooltip: s.toolEraserTooltip,
                   selected: controller.activeTool == StudioTool.eraser,
                   onTap: () => controller.setActiveTool(StudioTool.eraser),
+                ),
+                _ToolButton(
+                  key: const ValueKey('tool_knife'),
+                  icon: Icons.content_cut_rounded,
+                  badge: 'K',
+                  tooltip: s.toolKnifeTooltip,
+                  selected: controller.activeTool == StudioTool.knife,
+                  onTap: () => controller.setActiveTool(StudioTool.knife),
                 ),
                 _RailDivider(color: cs.outlineVariant),
                 // Vector shape primitive creation tools

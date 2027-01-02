@@ -54,6 +54,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MachineConfig dco_decode_box_autoadd_machine_config(dynamic raw);
 
   @protected
+  Point2D dco_decode_box_autoadd_point_2_d(dynamic raw);
+
+  @protected
   SatinRails dco_decode_box_autoadd_satin_rails(dynamic raw);
 
   @protected
@@ -91,6 +94,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BezCmd> dco_decode_list_bez_cmd(dynamic raw);
+
+  @protected
+  List<List<Polygon2D>> dco_decode_list_list_polygon_2_d(dynamic raw);
 
   @protected
   List<Point2D> dco_decode_list_point_2_d(dynamic raw);
@@ -230,6 +236,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Point2D sse_decode_box_autoadd_point_2_d(SseDeserializer deserializer);
+
+  @protected
   SatinRails sse_decode_box_autoadd_satin_rails(SseDeserializer deserializer);
 
   @protected
@@ -273,6 +282,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BezCmd> sse_decode_list_bez_cmd(SseDeserializer deserializer);
+
+  @protected
+  List<List<Polygon2D>> sse_decode_list_list_polygon_2_d(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<Point2D> sse_decode_list_point_2_d(SseDeserializer deserializer);
@@ -426,6 +440,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_point_2_d(Point2D self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_satin_rails(
     SatinRails self,
     SseSerializer serializer,
@@ -481,6 +498,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_bez_cmd(List<BezCmd> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_list_polygon_2_d(
+    List<List<Polygon2D>> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_point_2_d(List<Point2D> self, SseSerializer serializer);

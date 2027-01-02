@@ -25,6 +25,7 @@ class DesktopMenuBar extends StatelessWidget {
     required this.onSaveProjectAs,
     required this.onImportFile,
     required this.onExportFormat,
+    this.onExportWorksheet,
     required this.onOpenSettings,
     required this.onExit,
     required this.onZoomIn,
@@ -32,6 +33,7 @@ class DesktopMenuBar extends StatelessWidget {
     required this.onFitHoop,
     required this.onRunBoolean,
     required this.onSimplifyPath,
+    this.onOffsetPath,
     required this.onToggleSequencePanel,
     required this.onTogglePropertiesPanel,
     required this.onResetWorkspaceLayout,
@@ -54,6 +56,7 @@ class DesktopMenuBar extends StatelessWidget {
   final VoidCallback onSaveProjectAs;
   final VoidCallback onImportFile;
   final ValueChanged<EmbroideryExportFormat> onExportFormat;
+  final VoidCallback? onExportWorksheet;
   final VoidCallback onOpenSettings;
   final VoidCallback onExit;
   final VoidCallback onZoomIn;
@@ -61,6 +64,7 @@ class DesktopMenuBar extends StatelessWidget {
   final VoidCallback onFitHoop;
   final ValueChanged<BooleanOpKind> onRunBoolean;
   final VoidCallback onSimplifyPath;
+  final VoidCallback? onOffsetPath;
   final VoidCallback onToggleSequencePanel;
   final VoidCallback onTogglePropertiesPanel;
   final VoidCallback onResetWorkspaceLayout;
@@ -440,6 +444,15 @@ class DesktopMenuBar extends StatelessWidget {
                                   ? () => onExportFormat(EmbroideryExportFormat.jef)
                                   : null,
                             ),
+                            item(
+                              key: const ValueKey('menu_export_exp'),
+                              label: s.exportFormatExpLabel,
+                              tooltip: s.exportFormatExpTooltip,
+                              icon: Icons.download_rounded,
+                              onPressed: canExportStitches
+                                  ? () => onExportFormat(EmbroideryExportFormat.exp)
+                                  : null,
+                            ),
                             const Divider(height: 6),
                             item(
                               key: const ValueKey('menu_export_svg'),
@@ -448,6 +461,15 @@ class DesktopMenuBar extends StatelessWidget {
                               icon: Icons.polyline_rounded,
                               onPressed: canExportSvg
                                   ? () => onExportFormat(EmbroideryExportFormat.svg)
+                                  : null,
+                            ),
+                            item(
+                              key: const ValueKey('menu_export_worksheet'),
+                              label: s.exportWorksheetLabel,
+                              tooltip: s.exportWorksheetTooltip,
+                              icon: Icons.description_outlined,
+                              onPressed: (canExportStitches || canExportSvg)
+                                  ? onExportWorksheet
                                   : null,
                             ),
                           ],
@@ -798,6 +820,15 @@ class DesktopMenuBar extends StatelessWidget {
                           icon: Icons.auto_fix_normal_rounded,
                           onPressed: hasUnlocked ? onSimplifyPath : null,
                         ),
+                        item(
+                          key: const ValueKey('menu_object_offset_path'),
+                          label: s.menuOffsetPath,
+                          tooltip: s.menuOffsetPathTooltip,
+                          icon: Icons.open_in_full_rounded,
+                          onPressed: c.canOffsetSelection && !busy
+                              ? onOffsetPath
+                              : null,
+                        ),
                       ],
                     ),
 
@@ -1059,8 +1090,10 @@ Future<void> showKeyboardShortcutsDialog(BuildContext context) {
                 ('V', s.toolSelect),
                 ('B', s.isEs ? 'Pluma / Bézier (B)' : 'Pen / Bézier (B)'),
                 ('T', s.toolText),
+                ('I', s.toolEyedropper),
                 ('M', s.isEs ? 'Selección por área (M)' : 'Box Select (M)'),
                 ('E', s.toolEraser),
+                ('K', s.toolKnife),
                 ('U', s.isEs ? 'Rectángulo (U)' : 'Rectangle (U)'),
                 ('O', s.isEs ? 'Elipse / Círculo (O)' : 'Ellipse / Circle (O)'),
                 ('P', s.isEs ? 'Polígono / Estrella (P)' : 'Polygon / Star (P)'),

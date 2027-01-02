@@ -373,3 +373,265 @@ pub fn offset_points(
     let out1 = Point2D::new(pos1.x + ux * d1, pos1.y + uy * d1);
     (out0, out1)
 }
+
+/// Expands an open polyline (`pts.len() >= 2`) into a closed ribbon/capsule
+/// polygon with half-width `half_width_mm > 0.0` using round endcaps and
+/// smooth joins.
+fn expand_open_polyline(pts: &[Point2D], half_width_mm: f64) -> Vec<Polygon2D> {
+    if pts.len() < 2 || half_width_mm <= 1e-4 {
+        return Vec::new();
+    }
+    let cleaned = dedup_open_polyline(pts);
+    if cleaned.len() < 2 {
+        return Vec::new();
+    }
+
+    const CAP_STEPS: usize = 8;
+    let mut left_rail: Vec<Point2D> = Vec::with_capacity(cleaned.len() + 2);
+    let mut right_rail: Vec<Point2D> = Vec::with_capacity(cleaned.len() + 2);
+
+    // Segment unit normals pointing left of travel direction.
+    let seg_count = cleaned.len() - 1;
+    let mut normals: Vec<Point2D> = Vec::with_capacity(seg_count);
+    for i in 0..seg_count {
+        let dx = cleaned[i + 1].x - cleaned[i].x;
+        let dy = cleaned[i + 1].y - cleaned[i].y;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-6 {
+            normals.push(Point2D::new(0.0, 1.0));
+        } else {
+            normals.push(Point2D::new(-dy / len, dx / len));
+        }
+    }
+
+    // Start vertex
+    let n0 = normals[0];
+    left_rail.push(Point2D::new(
+        cleaned[0].x + n0.x * half_width_mm,
+        cleaned[0].y + n0.y * half_width_mm,
+    ));
+    right_rail.push(Point2D::new(
+        cleaned[0].x - n0.x * half_width_mm,
+        cleaned[0].y - n0.y * half_width_mm,
+    ));
+
+    // Interior mitered/beveled joints (clamped to avoid spikes on acute angles)
+    for i in 1..cleaned.len() - 1 {
+        let na = normals[i - 1];
+        let nb = normals[i];
+        let mx = na.x + nb.x;
+        let my = na.y + nb.y;
+        let mlen = (mx * mx + my * my).sqrt();
+        if mlen < 1e-4 {
+            left_rail.push(Point2D::new(
+                cleaned[i].x + na.x * half_width_mm,
+                cleaned[i].y + na.y * half_width_mm,
+            ));
+            right_rail.push(Point2D::new(
+                cleaned[i].x - na.x * half_width_mm,
+                cleaned[i].y - na.y * half_width_mm,
+            ));
+        } else {
+            let ux = mx / mlen;
+            let uy = my / mlen;
+            let denom = (ux * na.x + uy * na.y).max(0.25);
+            let scale = (half_width_mm / denom).min(half_width_mm * 2.5);
+            left_rail.push(Point2D::new(
+                cleaned[i].x + ux * scale,
+                cleaned[i].y + uy * scale,
+            ));
+            right_rail.push(Point2D::new(
+                cleaned[i].x - ux * scale,
+                cleaned[i].y - uy * scale,
+            ));
+        }
+    }
+
+    // End vertex
+    let n_last = normals[seg_count - 1];
+    let p_last = cleaned[cleaned.len() - 1];
+    left_rail.push(Point2D::new(
+        p_last.x + n_last.x * half_width_mm,
+        p_last.y + n_last.y * half_width_mm,
+    ));
+    right_rail.push(Point2D::new(
+        p_last.x - n_last.x * half_width_mm,
+        p_last.y - n_last.y * half_width_mm,
+    ));
+
+    // Assemble closed ring: left rail -> end cap -> reversed right rail -> start cap.
+    let mut ring: Vec<Point2D> =
+        Vec::with_capacity(left_rail.len() + right_rail.len() + CAP_STEPS * 2);
+    ring.extend_from_slice(&left_rail);
+
+    // End semicircular cap from +n_last to -n_last sweeping forward along tangent.
+    let end_ang_start = n_last.y.atan2(n_last.x);
+    for s in 1..CAP_STEPS {
+        let frac = s as f64 / CAP_STEPS as f64;
+        let ang = end_ang_start - std::f64::consts::PI * frac;
+        ring.push(Point2D::new(
+            p_last.x + half_width_mm * ang.cos(),
+            p_last.y + half_width_mm * ang.sin(),
+        ));
+    }
+
+    for p in right_rail.iter().rev() {
+        ring.push(*p);
+    }
+
+    // Start semicircular cap from -n0 to +n0 sweeping backward along tangent.
+    let p_first = cleaned[0];
+    let start_ang_start = (-n0.y).atan2(-n0.x);
+    for s in 1..CAP_STEPS {
+        let frac = s as f64 / CAP_STEPS as f64;
+        let ang = start_ang_start - std::f64::consts::PI * frac;
+        ring.push(Point2D::new(
+            p_first.x + half_width_mm * ang.cos(),
+            p_first.y + half_width_mm * ang.sin(),
+        ));
+    }
+
+    let ccw = ensure_ccw(&ring);
+    let area = signed_area(&ccw).abs();
+    if ccw.len() < 3 || area <= 1e-4 {
+        return Vec::new();
+    }
+    vec![Polygon2D {
+        outer: ccw,
+        holes: Vec::new(),
+        area_mm2: area,
+    }]
+}
+
+fn dedup_open_polyline(pts: &[Point2D]) -> Vec<Point2D> {
+    let eps_sq = 1e-10;
+    let mut out: Vec<Point2D> = Vec::with_capacity(pts.len());
+    for &p in pts {
+        if let Some(last) = out.last() {
+            if last.dist_sq(p) <= eps_sq {
+                continue;
+            }
+        }
+        out.push(p);
+    }
+    out
+}
+
+/// Offsets a set of polygons by `delta_mm` (> 0 expands outward, < 0 insets inward)
+/// using `cavalier_contours`. Open polylines expand into closed capsule ribbons
+/// when `delta_mm > 0`, and are skipped when `delta_mm <= 0`.
+pub fn offset_polygons(polygons: &[Polygon2D], delta_mm: f64) -> Vec<Polygon2D> {
+    if polygons.is_empty() {
+        return Vec::new();
+    }
+    if delta_mm.abs() <= 1e-6 {
+        return polygons
+            .iter()
+            .filter(|p| {
+                (p.area_mm2 < 0.0 && p.outer.len() >= 2)
+                    || (p.area_mm2 >= 0.0 && p.outer.len() >= 3)
+            })
+            .cloned()
+            .collect();
+    }
+
+    let mut out: Vec<Polygon2D> = Vec::new();
+    for poly in polygons {
+        let is_open = poly.area_mm2 < 0.0 || poly.outer.len() < 3;
+        if is_open {
+            if delta_mm > 0.0 && poly.outer.len() >= 2 {
+                out.extend(expand_open_polyline(&poly.outer, delta_mm));
+            }
+        } else {
+            out.extend(offset_polygon(poly, delta_mm));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::geometry::Ring2D;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Polygon2D {
+        Polygon2D {
+            outer: vec![
+                Point2D::new(x0, y0),
+                Point2D::new(x1, y0),
+                Point2D::new(x1, y1),
+                Point2D::new(x0, y1),
+            ],
+            holes: Vec::new(),
+            area_mm2: (x1 - x0).abs() * (y1 - y0).abs(),
+        }
+    }
+
+    #[test]
+    fn offset_polygons_expands_square_outward() {
+        let sq = rect(0.0, 0.0, 10.0, 10.0);
+        let res = offset_polygons(&[sq], 2.0);
+        assert_eq!(res.len(), 1);
+        // Rounded-corner offset of 10x10 by +2.0: 100 + 4*(10*2) + pi*2^2 ≈ 192.57
+        assert!(
+            (res[0].area_mm2 - 192.566).abs() < 2.5,
+            "unexpected expanded area: {}",
+            res[0].area_mm2
+        );
+        let min_x = res[0].outer.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let max_x = res[0].outer.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!((min_x - (-2.0)).abs() < 0.15);
+        assert!((max_x - 12.0).abs() < 0.15);
+    }
+
+    #[test]
+    fn offset_polygons_insets_square_inward() {
+        let sq = rect(0.0, 0.0, 10.0, 10.0);
+        let res = offset_polygons(&[sq], -2.0);
+        assert_eq!(res.len(), 1);
+        assert!(
+            (res[0].area_mm2 - 36.0).abs() < 0.5,
+            "unexpected inset area: {}",
+            res[0].area_mm2
+        );
+    }
+
+    #[test]
+    fn offset_polygons_excessive_inset_returns_empty() {
+        let sq = rect(0.0, 0.0, 10.0, 10.0);
+        let res = offset_polygons(&[sq], -6.0);
+        assert!(res.is_empty());
+    }
+
+    #[test]
+    fn offset_polygons_preserves_and_adjusts_holes() {
+        let donut = Polygon2D {
+            outer: rect(0.0, 0.0, 30.0, 30.0).outer,
+            holes: vec![Ring2D {
+                points: ensure_cw(&rect(10.0, 10.0, 20.0, 20.0).outer),
+            }],
+            area_mm2: 800.0,
+        };
+        let expanded = offset_polygons(&[donut.clone()], 1.0);
+        assert_eq!(expanded.len(), 1);
+        assert_eq!(expanded[0].holes.len(), 1);
+        assert!(expanded[0].area_mm2 > 800.0);
+
+        let inset = offset_polygons(&[donut], -1.0);
+        assert_eq!(inset.len(), 1);
+        assert_eq!(inset[0].holes.len(), 1);
+        assert!(inset[0].area_mm2 < 800.0);
+    }
+
+    #[test]
+    fn offset_polygons_expands_open_polyline_to_closed_ribbon() {
+        let line = Polygon2D {
+            outer: vec![Point2D::new(0.0, 0.0), Point2D::new(20.0, 0.0)],
+            holes: Vec::new(),
+            area_mm2: -1.0,
+        };
+        let res = offset_polygons(&[line], 1.5);
+        assert_eq!(res.len(), 1);
+        assert!(res[0].area_mm2 > 55.0, "expected capsule area > 55, got {}", res[0].area_mm2);
+    }
+}

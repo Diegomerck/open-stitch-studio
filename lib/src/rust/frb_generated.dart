@@ -75,7 +75,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -663261020;
+  int get rustContentHash => -645447855;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -103,6 +103,13 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<Uint8List> crateApiBridgeApiExportDst({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
+  Future<Uint8List> crateApiBridgeApiExportExp({
     required StitchPlan plan,
     required String label,
     required double offsetXMm,
@@ -156,10 +163,21 @@ abstract class RustLibApi extends BaseApi {
     required double targetWidthMm,
   });
 
+  Future<List<List<Polygon2D>>> crateApiBridgeApiKnifeCutPolygons({
+    required List<Polygon2D> polygons,
+    required Point2D cutStart,
+    required Point2D cutEnd,
+  });
+
   BrotherColorMatch crateApiBridgeApiMatchBrotherColor({
     required int r,
     required int g,
     required int b,
+  });
+
+  Future<List<Polygon2D>> crateApiBridgeApiOffsetPolygons({
+    required List<Polygon2D> polygons,
+    required double deltaMm,
   });
 
   String crateApiBridgeApiOpenStitchCoreVersion();
@@ -317,7 +335,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
-  Future<Uint8List> crateApiBridgeApiExportJef({
+  Future<Uint8List> crateApiBridgeApiExportExp({
     required StitchPlan plan,
     required String label,
     required double offsetXMm,
@@ -335,6 +353,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             generalizedFrbRustBinding,
             serializer,
             funcId: 5,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_8_strict,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiBridgeApiExportExpConstMeta,
+        argValues: [plan, label, offsetXMm, offsetYMm],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBridgeApiExportExpConstMeta => const TaskConstMeta(
+    debugName: "export_exp",
+    argNames: ["plan", "label", "offsetXMm", "offsetYMm"],
+  );
+
+  @override
+  Future<Uint8List> crateApiBridgeApiExportJef({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_stitch_plan(plan, serializer);
+          sse_encode_String(label, serializer);
+          sse_encode_f_64(offsetXMm, serializer);
+          sse_encode_f_64(offsetYMm, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
             port: port_,
           );
         },
@@ -372,7 +428,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 7,
             port: port_,
           );
         },
@@ -406,7 +462,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 8,
             port: port_,
           );
         },
@@ -440,7 +496,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 9,
             port: port_,
           );
         },
@@ -477,7 +533,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 10,
             port: port_,
           );
         },
@@ -526,7 +582,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 11,
             port: port_,
           );
         },
@@ -581,7 +637,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 12,
             port: port_,
           );
         },
@@ -602,6 +658,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<List<List<Polygon2D>>> crateApiBridgeApiKnifeCutPolygons({
+    required List<Polygon2D> polygons,
+    required Point2D cutStart,
+    required Point2D cutEnd,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_polygon_2_d(polygons, serializer);
+          sse_encode_box_autoadd_point_2_d(cutStart, serializer);
+          sse_encode_box_autoadd_point_2_d(cutEnd, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 13,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_list_polygon_2_d,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiBridgeApiKnifeCutPolygonsConstMeta,
+        argValues: [polygons, cutStart, cutEnd],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBridgeApiKnifeCutPolygonsConstMeta =>
+      const TaskConstMeta(
+        debugName: "knife_cut_polygons",
+        argNames: ["polygons", "cutStart", "cutEnd"],
+      );
+
+  @override
   BrotherColorMatch crateApiBridgeApiMatchBrotherColor({
     required int r,
     required int g,
@@ -614,7 +707,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_8(r, serializer);
           sse_encode_u_8(g, serializer);
           sse_encode_u_8(b, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_brother_color_match,
@@ -634,12 +727,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<Polygon2D>> crateApiBridgeApiOffsetPolygons({
+    required List<Polygon2D> polygons,
+    required double deltaMm,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_polygon_2_d(polygons, serializer);
+          sse_encode_f_64(deltaMm, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 15,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_polygon_2_d,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiBridgeApiOffsetPolygonsConstMeta,
+        argValues: [polygons, deltaMm],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBridgeApiOffsetPolygonsConstMeta =>
+      const TaskConstMeta(
+        debugName: "offset_polygons",
+        argNames: ["polygons", "deltaMm"],
+      );
+
+  @override
   String crateApiBridgeApiOpenStitchCoreVersion() {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -666,7 +794,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_list_polygon_2_d(polygons, serializer);
           sse_encode_f_64(toleranceMm, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_list_polygon_2_d,
@@ -699,7 +827,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 18,
             port: port_,
           );
         },
@@ -808,6 +936,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  Point2D dco_decode_box_autoadd_point_2_d(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_point_2_d(raw);
+  }
+
+  @protected
   SatinRails dco_decode_box_autoadd_satin_rails(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_satin_rails(raw);
@@ -892,6 +1026,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<BezCmd> dco_decode_list_bez_cmd(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_bez_cmd).toList();
+  }
+
+  @protected
+  List<List<Polygon2D>> dco_decode_list_list_polygon_2_d(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_list_polygon_2_d).toList();
   }
 
   @protected
@@ -1379,6 +1519,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  Point2D sse_decode_box_autoadd_point_2_d(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_point_2_d(deserializer));
+  }
+
+  @protected
   SatinRails sse_decode_box_autoadd_satin_rails(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_satin_rails(deserializer));
@@ -1483,6 +1629,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <BezCmd>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_bez_cmd(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<List<Polygon2D>> sse_decode_list_list_polygon_2_d(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <List<Polygon2D>>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_list_polygon_2_d(deserializer));
     }
     return ans_;
   }
@@ -2118,6 +2278,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_point_2_d(
+    Point2D self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_point_2_d(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_satin_rails(
     SatinRails self,
     SseSerializer serializer,
@@ -2220,6 +2389,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bez_cmd(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_list_polygon_2_d(
+    List<List<Polygon2D>> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_list_polygon_2_d(item, serializer);
     }
   }
 

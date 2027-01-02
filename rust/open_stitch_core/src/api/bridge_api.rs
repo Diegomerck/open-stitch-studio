@@ -93,6 +93,16 @@ pub fn export_jef(
     crate::export::jef::export_jef(&plan, &label, offset_x_mm, offset_y_mm)
 }
 
+/// Exports a `StitchPlan` to a valid binary Melco/Bernina `.EXP` buffer.
+pub fn export_exp(
+    plan: StitchPlan,
+    label: String,
+    offset_x_mm: f64,
+    offset_y_mm: f64,
+) -> Result<Vec<u8>> {
+    crate::export::exp::export_exp(&plan, &label, offset_x_mm, offset_y_mm)
+}
+
 /// Applies a 2D boolean operation (`Union`, `Difference`, or `Intersect`) to
 /// two closed polygon sets using `cavalier_contours`.
 pub fn boolean_polygons(
@@ -109,6 +119,25 @@ pub fn boolean_polygons(
 #[flutter_rust_bridge::frb(sync)]
 pub fn simplify_polygons(polygons: Vec<Polygon2D>, tolerance_mm: f64) -> Vec<Polygon2D> {
     crate::geom::simplify::simplify_polygons(&polygons, tolerance_mm)
+}
+
+/// Offsets closed polygons outward (`delta_mm > 0`) or inward (`delta_mm < 0`)
+/// using `cavalier_contours`. Open paths with `delta_mm > 0` expand into a
+/// closed capsule polygon of half-width `delta_mm`.
+pub fn offset_polygons(polygons: Vec<Polygon2D>, delta_mm: f64) -> Result<Vec<Polygon2D>> {
+    Ok(crate::geom::offset::offset_polygons(&polygons, delta_mm))
+}
+
+/// Cuts open polylines and closed polygons along the segment `cut_start -> cut_end`,
+/// returning separated polygon groups when at least one path is cut.
+pub fn knife_cut_polygons(
+    polygons: Vec<Polygon2D>,
+    cut_start: Point2D,
+    cut_end: Point2D,
+) -> Result<Vec<Vec<Polygon2D>>> {
+    Ok(crate::geom::knife::knife_cut_polygons(
+        &polygons, cut_start, cut_end,
+    ))
 }
 
 /// Exports visible vector layers from `objects` as a standalone millimeter SVG.

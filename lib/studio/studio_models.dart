@@ -20,12 +20,14 @@ enum EmbroideryExportFormat {
   pes,
   dst,
   jef,
+  exp,
   svg;
 
   String get extension => switch (this) {
         EmbroideryExportFormat.pes => '.pes',
         EmbroideryExportFormat.dst => '.dst',
         EmbroideryExportFormat.jef => '.jef',
+        EmbroideryExportFormat.exp => '.exp',
         EmbroideryExportFormat.svg => '.svg',
       };
 
@@ -33,6 +35,7 @@ enum EmbroideryExportFormat {
         EmbroideryExportFormat.pes => '.PES (Brother)',
         EmbroideryExportFormat.dst => '.DST (Tajima)',
         EmbroideryExportFormat.jef => '.JEF (Janome)',
+        EmbroideryExportFormat.exp => '.EXP (Melco / Bernina)',
         EmbroideryExportFormat.svg => '.SVG (Vector)',
       };
 }
@@ -734,6 +737,44 @@ enum StudioTool {
   drawSatin,
   drawTatami,
   drawText,
+  eyedropper,
+  knife,
+}
+
+/// Captured appearance and embroidery style sampled by the Eyedropper tool (`I`).
+class SampledStyle {
+  const SampledStyle({
+    required this.swatch,
+    required this.hasFill,
+    this.strokeColorIndex,
+    required this.strokeWidthMm,
+    required this.stitchType,
+    required this.stitchParams,
+    this.fabricPresetId,
+  });
+
+  final ThreadSwatch swatch;
+  final bool hasFill;
+  final int? strokeColorIndex;
+  final double strokeWidthMm;
+  final StitchType stitchType;
+  final StitchParams stitchParams;
+  final FabricPresetId? fabricPresetId;
+
+  bool get hasStroke => strokeColorIndex != null && strokeWidthMm > 0.0;
+}
+
+/// Outcome returned when the Eyedropper tool (`I`) samples an object.
+class EyedropperSampleResult {
+  const EyedropperSampleResult({
+    required this.sourceObjectId,
+    required this.style,
+    required this.appliedCount,
+  });
+
+  final String sourceObjectId;
+  final SampledStyle style;
+  final int appliedCount;
 }
 
 /// Generates a closed CCW/axis-aligned rectangle ring from drag corners.

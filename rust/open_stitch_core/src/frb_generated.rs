@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -663261020;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -645447855;
 
 // Section: executor
 
@@ -187,6 +187,49 @@ fn wire__crate__api__bridge_api__export_dst_impl(
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || {
                         let output_ok = crate::api::bridge_api::export_dst(
+                            api_plan,
+                            api_label,
+                            api_offset_x_mm,
+                            api_offset_y_mm,
+                        )?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__bridge_api__export_exp_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "export_exp",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_plan = <crate::model::stitch_plan::StitchPlan>::sse_decode(&mut deserializer);
+            let api_label = <String>::sse_decode(&mut deserializer);
+            let api_offset_x_mm = <f64>::sse_decode(&mut deserializer);
+            let api_offset_y_mm = <f64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::bridge_api::export_exp(
                             api_plan,
                             api_label,
                             api_offset_x_mm,
@@ -493,6 +536,48 @@ fn wire__crate__api__bridge_api__import_svg_impl(
         },
     )
 }
+fn wire__crate__api__bridge_api__knife_cut_polygons_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "knife_cut_polygons",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_polygons =
+                <Vec<crate::model::geometry::Polygon2D>>::sse_decode(&mut deserializer);
+            let api_cut_start = <crate::model::geometry::Point2D>::sse_decode(&mut deserializer);
+            let api_cut_end = <crate::model::geometry::Point2D>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::bridge_api::knife_cut_polygons(
+                            api_polygons,
+                            api_cut_start,
+                            api_cut_end,
+                        )?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__bridge_api__match_brother_color_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -524,6 +609,44 @@ fn wire__crate__api__bridge_api__match_brother_color_impl(
                 ))?;
                 std::result::Result::Ok(output_ok)
             })())
+        },
+    )
+}
+fn wire__crate__api__bridge_api__offset_polygons_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "offset_polygons",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_polygons =
+                <Vec<crate::model::geometry::Polygon2D>>::sse_decode(&mut deserializer);
+            let api_delta_mm = <f64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok =
+                            crate::api::bridge_api::offset_polygons(api_polygons, api_delta_mm)?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
         },
     )
 }
@@ -795,6 +918,20 @@ impl SseDecode for Vec<crate::model::geometry::BezCmd> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::model::geometry::BezCmd>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<Vec<crate::model::geometry::Polygon2D>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<Vec<crate::model::geometry::Polygon2D>>::sse_decode(
+                deserializer,
+            ));
         }
         return ans_;
     }
@@ -1428,26 +1565,31 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         3 => wire__crate__api__bridge_api__boolean_polygons_impl(port, ptr, rust_vec_len, data_len),
         4 => wire__crate__api__bridge_api__export_dst_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__bridge_api__export_jef_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__bridge_api__export_pes_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__bridge_api__export_svg_impl(port, ptr, rust_vec_len, data_len),
-        8 => {
+        5 => wire__crate__api__bridge_api__export_exp_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__bridge_api__export_jef_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__bridge_api__export_pes_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__bridge_api__export_svg_impl(port, ptr, rust_vec_len, data_len),
+        9 => {
             wire__crate__api__bridge_api__generate_stitches_impl(port, ptr, rust_vec_len, data_len)
         }
-        9 => wire__crate__api__bridge_api__generate_stitches_from_document_impl(
+        10 => wire__crate__api__bridge_api__generate_stitches_from_document_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        10 => wire__crate__api__bridge_api__generate_text_polygons_impl(
+        11 => wire__crate__api__bridge_api__generate_text_polygons_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        11 => wire__crate__api__bridge_api__import_svg_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__bridge_api__trace_image_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__bridge_api__import_svg_impl(port, ptr, rust_vec_len, data_len),
+        13 => {
+            wire__crate__api__bridge_api__knife_cut_polygons_impl(port, ptr, rust_vec_len, data_len)
+        }
+        15 => wire__crate__api__bridge_api__offset_polygons_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__bridge_api__trace_image_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1462,11 +1604,11 @@ fn pde_ffi_dispatcher_sync_impl(
     match func_id {
         1 => wire__crate__api__bridge_api__auto_convert_to_satin_impl(ptr, rust_vec_len, data_len),
         2 => wire__crate__api__bridge_api__autoroute_object_order_impl(ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__bridge_api__match_brother_color_impl(ptr, rust_vec_len, data_len),
-        13 => {
+        14 => wire__crate__api__bridge_api__match_brother_color_impl(ptr, rust_vec_len, data_len),
+        16 => {
             wire__crate__api__bridge_api__open_stitch_core_version_impl(ptr, rust_vec_len, data_len)
         }
-        14 => wire__crate__api__bridge_api__simplify_polygons_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__bridge_api__simplify_polygons_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2272,6 +2414,16 @@ impl SseEncode for Vec<crate::model::geometry::BezCmd> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::model::geometry::BezCmd>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<Vec<crate::model::geometry::Polygon2D>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <Vec<crate::model::geometry::Polygon2D>>::sse_encode(item, serializer);
         }
     }
 }

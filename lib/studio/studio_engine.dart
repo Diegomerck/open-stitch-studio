@@ -60,6 +60,13 @@ abstract class StudioEngine {
     required double offsetYMm,
   });
 
+  Future<Uint8List> exportExp({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  });
+
   Future<List<Polygon2D>> booleanPolygons({
     required List<Polygon2D> subject,
     required List<Polygon2D> clip,
@@ -69,6 +76,17 @@ abstract class StudioEngine {
   Future<List<Polygon2D>> simplifyPolygons({
     required List<Polygon2D> polygons,
     required double toleranceMm,
+  });
+
+  Future<List<Polygon2D>> offsetPolygons({
+    required List<Polygon2D> polygons,
+    required double deltaMm,
+  });
+
+  Future<List<List<Polygon2D>>> knifeCutPolygons({
+    required List<Polygon2D> polygons,
+    required Point2D cutStart,
+    required Point2D cutEnd,
   });
 
   Future<String> exportSvg({
@@ -200,6 +218,22 @@ class RustStudioEngine implements StudioEngine {
   }
 
   @override
+  Future<Uint8List> exportExp({
+    required StitchPlan plan,
+    required String label,
+    required double offsetXMm,
+    required double offsetYMm,
+  }) async {
+    await initialize();
+    return rust_api.exportExp(
+      plan: plan,
+      label: label,
+      offsetXMm: offsetXMm,
+      offsetYMm: offsetYMm,
+    );
+  }
+
+  @override
   Future<List<Polygon2D>> booleanPolygons({
     required List<Polygon2D> subject,
     required List<Polygon2D> clip,
@@ -218,6 +252,32 @@ class RustStudioEngine implements StudioEngine {
     return rust_api.simplifyPolygons(
       polygons: polygons,
       toleranceMm: toleranceMm,
+    );
+  }
+
+  @override
+  Future<List<Polygon2D>> offsetPolygons({
+    required List<Polygon2D> polygons,
+    required double deltaMm,
+  }) async {
+    await initialize();
+    return rust_api.offsetPolygons(
+      polygons: polygons,
+      deltaMm: deltaMm,
+    );
+  }
+
+  @override
+  Future<List<List<Polygon2D>>> knifeCutPolygons({
+    required List<Polygon2D> polygons,
+    required Point2D cutStart,
+    required Point2D cutEnd,
+  }) async {
+    await initialize();
+    return rust_api.knifeCutPolygons(
+      polygons: polygons,
+      cutStart: cutStart,
+      cutEnd: cutEnd,
     );
   }
 

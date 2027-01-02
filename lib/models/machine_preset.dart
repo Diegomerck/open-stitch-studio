@@ -1,6 +1,105 @@
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'design.dart';
+
+/// User-defined named embroidery hoop preset persisted locally.
+///
+/// Pure Dart (zero `package:flutter`, `dart:ui`, or `dart:io` imports).
+class CustomHoopPreset {
+  CustomHoopPreset({
+    required this.id,
+    required String name,
+    required double widthMm,
+    required double heightMm,
+  })  : name = name.trim().isEmpty ? 'Custom Hoop' : name.trim(),
+        widthMm = widthMm.clamp(40.0, 360.0),
+        heightMm = heightMm.clamp(40.0, 360.0);
+
+  final String id;
+  final String name;
+  final double widthMm;
+  final double heightMm;
+
+  MachinePreset toMachinePreset() => MachinePreset(
+        id: id,
+        name: name,
+        brand: 'Custom',
+        hoopWidthMm: widthMm,
+        hoopHeightMm: heightMm,
+        exportFormat: '.pes',
+        exportFormatVersion: '#PES0001',
+        paletteName: 'Brother 64',
+        maxStitchLengthMm: 12.0,
+        maxColors: null,
+        isCustom: true,
+      );
+
+  CustomHoopPreset copyWith({
+    String? id,
+    String? name,
+    double? widthMm,
+    double? heightMm,
+  }) =>
+      CustomHoopPreset(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        widthMm: widthMm ?? this.widthMm,
+        heightMm: heightMm ?? this.heightMm,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'widthMm': widthMm,
+        'heightMm': heightMm,
+      };
+
+  factory CustomHoopPreset.fromJson(Map<String, dynamic> json) {
+    final rawW = json['widthMm'];
+    final rawH = json['heightMm'];
+    final w = rawW is num && rawW.isFinite ? rawW.toDouble() : 100.0;
+    final h = rawH is num && rawH.isFinite ? rawH.toDouble() : 100.0;
+    return CustomHoopPreset(
+      id: json['id'] is String && (json['id'] as String).trim().isNotEmpty
+          ? (json['id'] as String).trim()
+          : 'custom_hoop_0',
+      name: json['name'] is String ? json['name'] as String : 'Custom Hoop',
+      widthMm: w,
+      heightMm: h,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CustomHoopPreset &&
+          other.id == id &&
+          other.name == name &&
+          other.widthMm == widthMm &&
+          other.heightMm == heightMm);
+
+  @override
+  int get hashCode => Object.hash(id, name, widthMm, heightMm);
+}
+
+/// Encodes a list of [CustomHoopPreset] entries to JSON for SharedPreferences.
+String encodeCustomHoopsJson(List<CustomHoopPreset> hoops) =>
+    jsonEncode(hoops.map((h) => h.toJson()).toList(growable: false));
+
+/// Safely decodes a persisted JSON list of [CustomHoopPreset] entries.
+List<CustomHoopPreset> decodeCustomHoopsJson(String raw) {
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return const [];
+    return decoded
+        .whereType<Map<String, dynamic>>()
+        .map(CustomHoopPreset.fromJson)
+        .toList(growable: false);
+  } catch (_) {
+    return const [];
+  }
+}
 
 /// Pure-Dart embroidery machine profile defining hoop dimensions, export format,
 /// palette compatibility, and stitch length limits.
@@ -213,13 +312,22 @@ abstract final class MachinePresets {
     customDefault,
   ];
 
-  /// Resolves a preset by [id], falling back to [brotherSe600]. For [customId],
-  /// applies clamped [customWidthMm] and [customHeightMm] (`40..360 mm`).
+  /// Resolves a preset by [id], checking [customHoops] first, then built-in
+  /// presets, and falling back to [brotherSe600]. For [customId], applies
+  /// clamped [customWidthMm] and [customHeightMm] (`40..360 mm`).
   static MachinePreset resolve(
     String? id, {
     double? customWidthMm,
     double? customHeightMm,
+    List<CustomHoopPreset> customHoops = const [],
   }) {
+    if (id != null) {
+      for (final hoop in customHoops) {
+        if (hoop.id == id) {
+          return hoop.toMachinePreset();
+        }
+      }
+    }
     if (id == customId) {
       return customDefault.copyWith(
         hoopWidthMm: (customWidthMm ?? 100.0).clamp(40.0, 360.0),

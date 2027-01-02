@@ -42,6 +42,31 @@ class _InspectorPanelState extends State<InspectorPanel> {
   final FocusNode _widthFocus = FocusNode();
   final FocusNode _heightFocus = FocusNode();
   double _simplifyToleranceMm = 0.25;
+  double _offsetDeltaMm = 2.0;
+  bool _offsetKeepOriginal = true;
+
+  Future<void> _runOffset(
+    BuildContext context,
+    StudioController c,
+    AppStrings s,
+  ) async {
+    final count = await c.offsetSelectedObjects(
+      deltaMm: _offsetDeltaMm,
+      keepOriginal: _offsetKeepOriginal,
+    );
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          count > 0
+              ? s.offsetPathSuccessMessage(count)
+              : s.offsetPathEmptyMessage,
+        ),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
 
   Future<void> _runSimplify(
     BuildContext context,
@@ -822,6 +847,17 @@ class _InspectorPanelState extends State<InspectorPanel> {
           onSimplify: () => _runSimplify(context, c, s),
         ),
         const Divider(height: 14),
+        _VectorOffsetPathSection(
+          deltaMm: _offsetDeltaMm,
+          keepOriginal: _offsetKeepOriginal,
+          enabled: !item.locked && !c.isBusy && item.baseObject.polygons.isNotEmpty,
+          strings: s,
+          onDeltaChanged: (v) => setState(() => _offsetDeltaMm = v),
+          onKeepOriginalChanged: (v) =>
+              setState(() => _offsetKeepOriginal = v),
+          onApply: () => _runOffset(context, c, s),
+        ),
+        const Divider(height: 14),
         _SafeSwitchTile(
           title: s.objectLocked,
           value: item.locked,
@@ -1311,6 +1347,18 @@ class _InspectorPanelState extends State<InspectorPanel> {
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             minimumSize: const Size(0, 30),
           ),
+        ),
+        const Divider(height: 12),
+        _VectorOffsetPathSection(
+          deltaMm: _offsetDeltaMm,
+          keepOriginal: _offsetKeepOriginal,
+          enabled: hasUnlocked && c.canOffsetSelection,
+          strings: s,
+          compact: true,
+          onDeltaChanged: (v) => setState(() => _offsetDeltaMm = v),
+          onKeepOriginalChanged: (v) =>
+              setState(() => _offsetKeepOriginal = v),
+          onApply: () => _runOffset(context, c, s),
         ),
         const Divider(height: 12),
         _buildAppearanceSection(
@@ -2682,6 +2730,88 @@ class _VectorSimplifySection extends StatelessWidget {
           slider,
           button,
         ],
+      ],
+    );
+  }
+}
+
+class _VectorOffsetPathSection extends StatelessWidget {
+  const _VectorOffsetPathSection({
+    required this.deltaMm,
+    required this.keepOriginal,
+    required this.enabled,
+    required this.strings,
+    required this.onDeltaChanged,
+    required this.onKeepOriginalChanged,
+    required this.onApply,
+    this.compact = false,
+  });
+
+  final double deltaMm;
+  final bool keepOriginal;
+  final bool enabled;
+  final AppStrings strings;
+  final ValueChanged<double> onDeltaChanged;
+  final ValueChanged<bool> onKeepOriginalChanged;
+  final VoidCallback onApply;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final formatted =
+        '${deltaMm > 0 ? '+' : ''}${deltaMm.toStringAsFixed(2)} mm';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!compact) ...[
+          Text(
+            strings.offsetPathHeader,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: cs.onSurface,
+            ),
+          ),
+          const SizedBox(height: 4),
+        ],
+        _LabeledSlider(
+          label: strings.offsetDistanceLabel,
+          tooltip: strings.offsetDistanceTooltip,
+          valueText: formatted,
+          value: deltaMm.clamp(-10.0, 15.0),
+          min: -10.0,
+          max: 15.0,
+          divisions: 100,
+          onChanged: enabled
+              ? (v) => onDeltaChanged((v * 4).round() / 4)
+              : (_) {},
+        ),
+        _SafeSwitchTile(
+          title: keepOriginal
+              ? strings.offsetKeepOriginalLabel
+              : strings.offsetReplaceOriginalLabel,
+          value: keepOriginal,
+          onChanged: enabled ? onKeepOriginalChanged : (_) {},
+        ),
+        const SizedBox(height: 4),
+        FilledButton.tonalIcon(
+          key: const ValueKey('inspector_offset_apply_button'),
+          onPressed: enabled && deltaMm.abs() >= 0.05 ? onApply : null,
+          icon: const Icon(Icons.open_in_full_rounded, size: 14),
+          label: Text(
+            strings.offsetPathApplyAction,
+            style: TextStyle(fontSize: compact ? 10.5 : 11.5),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          style: FilledButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            minimumSize: Size(0, compact ? 26 : 30),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+          ),
+        ),
       ],
     );
   }

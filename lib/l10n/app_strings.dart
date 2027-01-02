@@ -312,7 +312,9 @@ class AppStrings {
   String get customMachineName =>
       isEs ? 'Personalizada / Genérica' : 'Custom / Generic';
   String machinePresetDisplayName(MachinePreset p) =>
-      p.isCustom ? customMachineName : p.name;
+      p.isCustom && p.id == MachinePresets.customId
+          ? customMachineName
+          : p.name;
   String get hoopSizeLabel => isEs ? 'Bastidor' : 'Hoop';
   String get hoopWidthLabel =>
       isEs ? 'Ancho del bastidor' : 'Hoop Width';
@@ -482,11 +484,12 @@ class AppStrings {
       : 'Exports the active stitch plan as a binary Brother #PES0001 file.';
   String get exportShort => isEs ? 'Exportar' : 'Export';
   String get exportMenuTooltip => isEs
-      ? 'Exporta el diseño en formato .PES (Brother), .DST (Tajima), .JEF (Janome) o .SVG (Vector).'
-      : 'Exports the design in .PES (Brother), .DST (Tajima), .JEF (Janome), or .SVG (Vector) format.';
+      ? 'Exporta el diseño en formato .PES (Brother), .DST (Tajima), .JEF (Janome), .EXP (Melco/Bernina) o .SVG (Vector).'
+      : 'Exports the design in .PES (Brother), .DST (Tajima), .JEF (Janome), .EXP (Melco/Bernina), or .SVG (Vector) format.';
   String get exportFormatPesLabel => '.PES (Brother)';
   String get exportFormatDstLabel => '.DST (Tajima)';
   String get exportFormatJefLabel => '.JEF (Janome)';
+  String get exportFormatExpLabel => '.EXP (Melco / Bernina)';
   String get exportFormatSvgLabel => '.SVG (Vector)';
   String get exportDstDialogTitle => isEs
       ? 'Exportar archivo de bordado Tajima .DST'
@@ -494,6 +497,9 @@ class AppStrings {
   String get exportJefDialogTitle => isEs
       ? 'Exportar archivo de bordado Janome .JEF'
       : 'Export Janome .JEF Embroidery File';
+  String get exportExpDialogTitle => isEs
+      ? 'Exportar archivo de bordado Melco / Bernina .EXP'
+      : 'Export Melco / Bernina .EXP Embroidery File';
   String get exportSvgDialogTitle => isEs
       ? 'Exportar capas vectoriales .SVG'
       : 'Export Vector Layers .SVG';
@@ -1082,6 +1088,9 @@ class AppStrings {
   String get exportFormatJefTooltip => isEs
       ? 'Exporta el plan de puntadas para máquinas Janome .JEF.'
       : 'Exports the stitch plan for Janome .JEF machines.';
+  String get exportFormatExpTooltip => isEs
+      ? 'Exporta el plan de puntadas en formato Melco / Bernina .EXP.'
+      : 'Exports the stitch plan in Melco / Bernina .EXP format.';
   String get exportFormatSvgTooltip => isEs
       ? 'Exporta las capas vectoriales con su relleno y trazo actuales en formato .SVG.'
       : 'Exports vector layers with current fill and stroke styling as .SVG.';
@@ -1462,4 +1471,145 @@ class AppStrings {
   String colorwayAppliedMessage(String name) => isEs
       ? 'Colorway aplicado: $name'
       : 'Colorway applied: $name';
+
+  // =========================================================================
+  // Phase 10A (v0.10.0): Eyedropper (I) & Offset Path
+  // =========================================================================
+
+  String get toolEyedropper =>
+      isEs ? 'Cuentagotas (I)' : 'Eyedropper (I)';
+  String get toolEyedropperTooltip => isEs
+      ? 'Cuentagotas (I): copia relleno, trazo y propiedades de puntada de cualquier objeto al hacer clic.'
+      : 'Eyedropper (I): sample fill, stroke, and stitch properties from any object on click.';
+  String get eyedropperHudHint => isEs
+      ? 'Cuentagotas (I): haz clic en un objeto para copiar su color y puntada'
+      : 'Eyedropper (I): click any object to sample its color and stitch style';
+  String eyedropperSampledMessage(String colorLabel, int appliedCount) => isEs
+      ? (appliedCount > 0
+          ? 'Estilo copiado ($colorLabel) y aplicado a $appliedCount objeto(s).'
+          : 'Estilo guardado ($colorLabel) para la próxima forma.')
+      : (appliedCount > 0
+          ? 'Sampled ($colorLabel) and applied to $appliedCount object(s).'
+          : 'Sampled ($colorLabel) for the next drawn shape.');
+  String get eyedropperNextDrawNote =>
+      isEs ? 'Activo para nuevas formas' : 'Active for next shape';
+
+  String get menuOffsetPath =>
+      isEs ? 'Desplazar trazado...' : 'Offset Path...';
+  String get menuOffsetPathTooltip => isEs
+      ? 'Expande hacia afuera (+) o contrae hacia adentro (−) el contorno seleccionado en milímetros.'
+      : 'Expands outward (+) or insets inward (−) the selected contour in millimeters.';
+  String get offsetPathHeader =>
+      isEs ? 'Desplazar trazado (mm)' : 'Offset Path (mm)';
+  String get offsetDistanceLabel => isEs ? 'Distancia' : 'Distance';
+  String get offsetDistanceTooltip => isEs
+      ? 'Valor positivo expande hacia afuera; valor negativo contrae hacia adentro.'
+      : 'Positive expands outward; negative insets inward.';
+  String get offsetKeepOriginalLabel =>
+      isEs ? 'Conservar original' : 'Keep original';
+  String get offsetReplaceOriginalLabel =>
+      isEs ? 'Reemplazar original' : 'Replace original';
+  String get offsetPathApplyAction =>
+      isEs ? 'Aplicar desplazamiento' : 'Apply Offset';
+  String get offsetPathDialogTitle =>
+      isEs ? 'Desplazar trazado (Offset Path)' : 'Offset Path';
+  String offsetPathSuccessMessage(int count) => isEs
+      ? (count == 1
+          ? 'Se generó 1 contorno desplazado.'
+          : 'Se generaron $count contornos desplazados.')
+      : (count == 1
+          ? 'Created 1 offset path.'
+          : 'Created $count offset paths.');
+  String get offsetPathEmptyMessage => isEs
+      ? 'El desplazamiento produjo un resultado vacío (intenta una distancia menor).'
+      : 'Offset produced an empty result (try a smaller inset distance).';
+
+  // Knife / Scissors (K)
+  String get toolKnife =>
+      isEs ? 'Cuchilla / Tijeras (K)' : 'Knife / Scissors (K)';
+  String get toolKnifeTooltip => isEs
+      ? 'Cuchilla / Tijeras (K): arrastra una línea recta para cortar trazos abiertos o cerrados en objetos separados (Shift = 45°).'
+      : 'Knife / Scissors (K): drag a straight line to cut open or closed paths into separate objects (Shift = 45°).';
+  String get knifeHudHint => isEs
+      ? 'Cuchilla (K): arrastra una línea sobre el objeto para cortarlo (Shift = 45°)'
+      : 'Knife (K): drag a line across a path to slice it (Shift = 45°)';
+  String knifeCutSuccessMessage(int pieces) => isEs
+      ? 'Corte completado: $pieces piezas editables.'
+      : 'Slice complete: $pieces editable pieces.';
+  String get knifeCutNoHitMessage => isEs
+      ? 'La línea de corte no dividió ningún objeto.'
+      : 'Cut line did not divide any object.';
+
+  // Production Worksheet Export (HTML / PDF-ready)
+  String get exportWorksheetLabel => isEs
+      ? 'Hoja de producción (.HTML / PDF)'
+      : 'Production Worksheet (.HTML / PDF)';
+  String get exportWorksheetTooltip => isEs
+      ? 'Genera una hoja de producción imprimible con vista SVG, estadísticas, tiempo estimado y tabla de hilos.'
+      : 'Generates a printable production worksheet with SVG preview, stats, run time estimate, and thread sequence table.';
+  String get exportWorksheetDialogTitle => isEs
+      ? 'Exportar hoja de producción imprimible (.HTML)'
+      : 'Export Printable Production Worksheet (.HTML)';
+  String get worksheetTitle =>
+      isEs ? 'Hoja de Producción de Bordado' : 'Embroidery Production Worksheet';
+  String get worksheetPrintButton =>
+      isEs ? 'Imprimir / Guardar PDF' : 'Print / Save as PDF';
+  String get worksheetFileLabel => isEs ? 'Archivo' : 'File';
+  String get worksheetDimensionsLabel =>
+      isEs ? 'Dimensiones' : 'Dimensions';
+  String get worksheetHoopLabel => isEs ? 'Bastidor' : 'Hoop Preset';
+  String get worksheetTotalStitchesLabel =>
+      isEs ? 'Puntadas totales' : 'Total Stitches';
+  String get worksheetJumpsTrimsLabel =>
+      isEs ? 'Saltos / Cortes' : 'Jumps / Trims';
+  String get worksheetEstTimeLabel =>
+      isEs ? 'Tiempo estimado' : 'Est. Run Time';
+  String get worksheetColorStopsLabel =>
+      isEs ? 'Paradas de color' : 'Color Stops';
+  String get worksheetSequenceTitle =>
+      isEs ? 'Secuencia de colores de hilo' : 'Thread Color Sequence';
+  String get worksheetColStop => '#';
+  String get worksheetColSwatch => isEs ? 'Color' : 'Swatch';
+  String get worksheetColBrand => isEs ? 'Marca' : 'Brand';
+  String get worksheetColCode => isEs ? 'Código' : 'Code';
+  String get worksheetColName => isEs ? 'Nombre del hilo' : 'Thread Name';
+  String get worksheetColStitches => isEs ? 'Puntadas' : 'Stitches';
+  String get worksheetGeneratedFooter =>
+      isEs ? 'Generado offline por Open Stitch Studio' : 'Generated offline by Open Stitch Studio';
+  String worksheetAtSpmNote(int spm) => isEs
+      ? 'Estimado a $spm PPM'
+      : 'Estimated at $spm SPM';
+
+  // Custom Machine Hoop Manager
+  String get customHoopsTitle =>
+      isEs ? 'Bastidores personalizados' : 'Custom Hoops';
+  String get customHoopsEmptyHint => isEs
+      ? 'Aún no hay bastidores guardados. Agrega uno con tu tamaño exacto (40–360 mm).'
+      : 'No saved custom hoops yet. Add one with your exact size (40–360 mm).';
+  String get addCustomHoopButton =>
+      isEs ? 'Agregar bastidor' : 'Add Hoop';
+  String get editCustomHoopTooltip =>
+      isEs ? 'Editar bastidor personalizado' : 'Edit custom hoop';
+  String get deleteCustomHoopTooltip =>
+      isEs ? 'Eliminar bastidor personalizado' : 'Delete custom hoop';
+  String get customHoopDialogAddTitle =>
+      isEs ? 'Nuevo bastidor personalizado' : 'New Custom Hoop';
+  String get customHoopDialogEditTitle =>
+      isEs ? 'Editar bastidor personalizado' : 'Edit Custom Hoop';
+  String get customHoopNameLabel =>
+      isEs ? 'Nombre del bastidor' : 'Hoop Name';
+  String get customHoopNameHint =>
+      isEs ? 'Ej. Gorra Pro, Bolsillo' : 'e.g. Cap Pro, Pocket';
+  String get customHoopWidthMmLabel =>
+      isEs ? 'Ancho (mm)' : 'Width (mm)';
+  String get customHoopHeightMmLabel =>
+      isEs ? 'Alto (mm)' : 'Height (mm)';
+  String get customHoopValidationError => isEs
+      ? 'Ingresa un nombre y medidas entre 40 y 360 mm.'
+      : 'Enter a name and dimensions between 40 and 360 mm.';
+  String get customHoopDeleteConfirmTitle =>
+      isEs ? 'Eliminar bastidor' : 'Delete Hoop';
+  String customHoopDeleteConfirmBody(String name) => isEs
+      ? '¿Eliminar el bastidor personalizado "$name"?'
+      : 'Delete the custom hoop "$name"?';
 }
